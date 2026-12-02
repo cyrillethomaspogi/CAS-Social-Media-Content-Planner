@@ -1,0 +1,958 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Primitive Helpers
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isRegisteredAccount() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isTeamHead() {
+      return isRegisteredAccount()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'team_head';
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data, expectedUid) {
+      return data.keys().hasAll([
+          'uid',
+          'fullName',
+          'email',
+          'program',
+          'section',
+          'profilePicture',
+          'schoolId',
+          'role',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'fullName',
+          'email',
+          'program',
+          'section',
+          'profilePicture',
+          'schoolId',
+          'role',
+          'accountStatus',
+          'teamPosition',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == expectedUid
+        && isValidId(data.uid)
+        && data.fullName is string
+        && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.email is string
+        && data.email.size() >= 5 && data.email.size() <= 254
+        && data.program is string
+        && data.program in ['BACOMM', 'BSSW']
+        && data.section is string
+        && data.section.size() >= 1 && data.section.size() <= 40
+        && data.profilePicture is string
+        && data.profilePicture.size() <= 45000
+        && (
+          data.profilePicture == ''
+          || (data.profilePicture.size() <= 2048 && data.profilePicture.matches('^https://.*$'))
+          || data.profilePicture.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        )
+        && data.schoolId is string
+        && data.schoolId.size() >= 2 && data.schoolId.size() <= 40
+        && data.schoolId.matches('^[a-zA-Z0-9\\-]+$')
+        && data.role is string
+        && data.role in ['team_member', 'team_head']
+        && (!('accountStatus' in data) || (data.accountStatus is string && data.accountStatus in ['Active', 'Suspended']))
+        && (!('teamPosition' in data) || (data.teamPosition is string && data.teamPosition.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRegistrationSettings(data) {
+      return data.keys().hasAll([
+          'teamHeadRegistrationOpen',
+          'updatedByUid',
+          'updatedByEmail',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'teamHeadRegistrationOpen',
+          'updatedByUid',
+          'updatedByEmail',
+          'updatedAt'
+        ])
+        && data.teamHeadRegistrationOpen is bool
+        && data.updatedByUid is string
+        && data.updatedByUid == request.auth.uid
+        && isValidId(data.updatedByUid)
+        && data.updatedByEmail is string
+        && data.updatedByEmail == request.auth.token.email
+        && data.updatedByEmail.size() >= 5 && data.updatedByEmail.size() <= 254
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isTeamHeadRegistrationOpen() {
+      return !exists(/databases/$(database)/documents/platform_settings/registration)
+        || get(/databases/$(database)/documents/platform_settings/registration).data.teamHeadRegistrationOpen == true;
+    }
+
+    function isValidDrivePreference(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'designatedFolderId', 'designatedFolderName', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'designatedFolderId', 'designatedFolderName', 'updatedAt'])
+        && data.uid is string
+        && data.uid == expectedUid
+        && isValidId(data.uid)
+        && data.designatedFolderId is string
+        && data.designatedFolderId.size() <= 256
+        && (data.designatedFolderId == '' || data.designatedFolderId.matches('^[a-zA-Z0-9_\\-]+$'))
+        && data.designatedFolderName is string
+        && data.designatedFolderName.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIdeaNote(note) {
+      return note is map
+        && note.keys().hasAll(['id', 'authorUid', 'authorName', 'text', 'createdAt'])
+        && note.keys().hasOnly(['id', 'authorUid', 'authorName', 'text', 'createdAt'])
+        && note.id is string && note.id.size() >= 1 && note.id.size() <= 128
+        && note.authorUid is string && isValidId(note.authorUid)
+        && note.authorName is string && note.authorName.size() >= 1 && note.authorName.size() <= 120
+        && note.text is string && note.text.size() >= 1 && note.text.size() <= 1000
+        && note.createdAt is string && note.createdAt.size() >= 10 && note.createdAt.size() <= 40;
+    }
+
+    function isValidIdea(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'description',
+          'suggestedCategory',
+          'referenceLink',
+          'dateSubmitted',
+          'status',
+          'authorUid',
+          'authorName',
+          'convertedContentId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'description',
+          'suggestedCategory',
+          'referenceLink',
+          'dateSubmitted',
+          'status',
+          'authorUid',
+          'authorName',
+          'convertedContentId',
+          'discussionNotes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 2000
+        && data.suggestedCategory is string && data.suggestedCategory.size() >= 1 && data.suggestedCategory.size() <= 80
+        && data.referenceLink is string && data.referenceLink.size() <= 2048
+        && (data.referenceLink == '' || data.referenceLink.matches('^https?://.*$'))
+        && data.dateSubmitted is string && data.dateSubmitted.size() == 10 && data.dateSubmitted.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.status is string
+        && data.status in ['New Idea', 'For Discussion', 'Shortlisted', 'Approved for Planning', 'Converted to Content', 'Archived']
+        && data.authorUid is string && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && data.convertedContentId is string && data.convertedContentId.size() <= 128
+        && (data.convertedContentId == '' || isValidId(data.convertedContentId))
+        && (!('discussionNotes' in data) || (data.discussionNotes is list && data.discussionNotes.size() <= 40 && (data.discussionNotes.size() == 0 || isValidIdeaNote(data.discussionNotes[0]))))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDriveAssetItem(item) {
+      return item is map
+        && item.keys().hasAll(['fileId', 'name', 'url', 'mimeType', 'uploadedAt'])
+        && item.keys().hasOnly(['fileId', 'name', 'url', 'mimeType', 'thumbnailLink', 'uploadedAt'])
+        && item.fileId is string && item.fileId.size() >= 1 && item.fileId.size() <= 256
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 240
+        && item.url is string && item.url.size() >= 8 && item.url.size() <= 2048 && item.url.matches('^https://.*$')
+        && item.mimeType is string && item.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && (!('thumbnailLink' in item) || (item.thumbnailLink is string && item.thumbnailLink.size() <= 2048 && (item.thumbnailLink == '' || item.thumbnailLink.matches('^https://.*$'))))
+        && item.uploadedAt is string && item.uploadedAt.size() >= 10 && item.uploadedAt.size() <= 40;
+    }
+
+    function isValidReviewItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'reviewerUid', 'reviewerName', 'reviewerRole', 'decision', 'feedback', 'timestamp'])
+        && item.keys().hasOnly(['id', 'reviewerUid', 'reviewerName', 'reviewerRole', 'decision', 'feedback', 'timestamp'])
+        && item.id is string && item.id.size() >= 1 && item.id.size() <= 128
+        && item.reviewerUid is string && isValidId(item.reviewerUid)
+        && item.reviewerName is string && item.reviewerName.size() >= 1 && item.reviewerName.size() <= 120
+        && item.reviewerRole is string && item.reviewerRole in ['team_head', 'team_member']
+        && item.decision is string && item.decision in ['Submitted', 'Approved', 'Revision Requested', 'Returned to Creator', 'Published']
+        && item.feedback is string && item.feedback.size() <= 1500
+        && item.timestamp is string && item.timestamp.size() >= 10 && item.timestamp.size() <= 40;
+    }
+
+    function isValidContentMetrics(m) {
+      return m is map
+        && m.keys().hasAll(['reach', 'reactions', 'comments', 'shares', 'clicks'])
+        && m.keys().hasOnly(['reach', 'reactions', 'comments', 'shares', 'clicks'])
+        && m.reach is number && m.reach >= 0
+        && m.reactions is number && m.reactions >= 0
+        && m.comments is number && m.comments >= 0
+        && m.shares is number && m.shares >= 0
+        && m.clicks is number && m.clicks >= 0;
+    }
+
+    function isValidContentEntry(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'category',
+          'brief',
+          'targetDate',
+          'status',
+          'ownerUid',
+          'ownerName',
+          'sourceIdeaId',
+          'googleDocId',
+          'googleDocUrl',
+          'googleDocTitle',
+          'driveFolderId',
+          'driveAssets',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'category',
+          'brief',
+          'targetDate',
+          'status',
+          'ownerUid',
+          'ownerName',
+          'assignedMemberUids',
+          'assignedMemberNames',
+          'sourceIdeaId',
+          'googleDocId',
+          'googleDocUrl',
+          'googleDocTitle',
+          'driveFolderId',
+          'driveAssets',
+          'archived',
+          'archivedAt',
+          'archivedByUid',
+          'reviewHistory',
+          'revisionNotes',
+          'actualPublishDate',
+          'publishedUrl',
+          'metrics',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.brief is string && data.brief.size() <= 1000
+        && data.targetDate is string && data.targetDate.size() <= 10
+        && (data.targetDate == '' || data.targetDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))
+        && data.status is string && data.status in ['Draft', 'For Review', 'Approved', 'Published']
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && (!('assignedMemberUids' in data) || (data.assignedMemberUids is list && data.assignedMemberUids.size() <= 25 && (data.assignedMemberUids.size() == 0 || data.assignedMemberUids[0] is string)))
+        && (!('assignedMemberNames' in data) || (data.assignedMemberNames is list && data.assignedMemberNames.size() <= 25 && (data.assignedMemberNames.size() == 0 || data.assignedMemberNames[0] is string)))
+        && data.sourceIdeaId is string && data.sourceIdeaId.size() <= 128
+        && (data.sourceIdeaId == '' || isValidId(data.sourceIdeaId))
+        && data.googleDocId is string && data.googleDocId.size() <= 256
+        && data.googleDocUrl is string && data.googleDocUrl.size() <= 2048
+        && (data.googleDocUrl == '' || data.googleDocUrl.matches('^https://docs\\.google\\.com/.*$'))
+        && data.googleDocTitle is string && data.googleDocTitle.size() <= 200
+        && data.driveFolderId is string && data.driveFolderId.size() <= 256
+        && data.driveAssets is list && data.driveAssets.size() <= 20
+        && (data.driveAssets.size() == 0 || isValidDriveAssetItem(data.driveAssets[0]))
+        && (!('archived' in data) || data.archived is bool)
+        && (!('archivedAt' in data) || (data.archivedAt is string && data.archivedAt.size() <= 40))
+        && (!('archivedByUid' in data) || (data.archivedByUid is string && data.archivedByUid.size() <= 128))
+        && (!('reviewHistory' in data) || (data.reviewHistory is list && data.reviewHistory.size() <= 40 && (data.reviewHistory.size() == 0 || isValidReviewItem(data.reviewHistory[0]))))
+        && (!('revisionNotes' in data) || (data.revisionNotes is string && data.revisionNotes.size() <= 1500))
+        && (!('actualPublishDate' in data) || (data.actualPublishDate is string && data.actualPublishDate.size() <= 10 && (data.actualPublishDate == '' || data.actualPublishDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))))
+        && (!('publishedUrl' in data) || (data.publishedUrl is string && data.publishedUrl.size() <= 2048 && (data.publishedUrl == '' || data.publishedUrl.matches('^https://.*$'))))
+        && (!('metrics' in data) || isValidContentMetrics(data.metrics))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'description',
+          'deadline',
+          'priority',
+          'assignedByUid',
+          'assignedByName',
+          'assigneeUid',
+          'status',
+          'linkedContentId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'description',
+          'startDate',
+          'deadline',
+          'priority',
+          'assignedByUid',
+          'assignedByName',
+          'assigneeUid',
+          'assigneeUids',
+          'assigneeNames',
+          'status',
+          'linkedContentId',
+          'archived',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.description is string && data.description.size() <= 2000
+        && (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 10 && (data.startDate == '' || data.startDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))))
+        && data.deadline is string && data.deadline.size() == 10 && data.deadline.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.priority is string && data.priority in ['Standard', 'High', 'Urgent']
+        && data.assignedByUid is string && isValidId(data.assignedByUid)
+        && data.assignedByName is string && data.assignedByName.size() >= 1 && data.assignedByName.size() <= 120
+        && data.assigneeUid is string && isValidId(data.assigneeUid)
+        && (!('assigneeUids' in data) || (data.assigneeUids is list && data.assigneeUids.size() <= 25 && (data.assigneeUids.size() == 0 || data.assigneeUids[0] is string)))
+        && (!('assigneeNames' in data) || (data.assigneeNames is list && data.assigneeNames.size() <= 25 && (data.assigneeNames.size() == 0 || data.assigneeNames[0] is string)))
+        && data.status is string && data.status in ['Assigned', 'To Do', 'In Progress', 'For Review', 'Completed']
+        && data.linkedContentId is string && data.linkedContentId.size() <= 128
+        && (data.linkedContentId == '' || isValidId(data.linkedContentId))
+        && (!('archived' in data) || data.archived is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCalendarActivity(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'activityKind',
+          'date',
+          'startTime',
+          'endTime',
+          'category',
+          'locationOrLink',
+          'notes',
+          'createdByUid',
+          'createdByName',
+          'assigneeNames',
+          'approvalStatus',
+          'completed',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'activityKind',
+          'date',
+          'deadlineDate',
+          'actualPublishDate',
+          'startTime',
+          'endTime',
+          'category',
+          'locationOrLink',
+          'notes',
+          'createdByUid',
+          'createdByName',
+          'assigneeNames',
+          'assigneeUids',
+          'linkedContentId',
+          'approvalStatus',
+          'completed',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.activityKind is string
+        && data.activityKind in [
+          'Activity Deadline',
+          'Publication Schedule',
+          'Team Meeting',
+          'Event Coverage',
+          'Internal Activity',
+          'Production Session',
+          'Content Publication',
+          'Brainstorming',
+          'Content Planning',
+          'Caption Writing',
+          'Graphic Design',
+          'Video Editing',
+          'Content Submission',
+          'Content Review',
+          'Other Team Activities'
+        ]
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('deadlineDate' in data) || (data.deadlineDate is string && data.deadlineDate.size() <= 10 && (data.deadlineDate == '' || data.deadlineDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))))
+        && (!('actualPublishDate' in data) || (data.actualPublishDate is string && data.actualPublishDate.size() <= 10 && (data.actualPublishDate == '' || data.actualPublishDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))))
+        && data.startTime is string && data.startTime.size() == 5 && data.startTime.matches('^\\d{2}:\\d{2}$')
+        && data.endTime is string && data.endTime.size() == 5 && data.endTime.matches('^\\d{2}:\\d{2}$')
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.locationOrLink is string && data.locationOrLink.size() <= 240
+        && data.notes is string && data.notes.size() <= 1500
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.assigneeNames is string && data.assigneeNames.size() <= 240
+        && (!('assigneeUids' in data) || (data.assigneeUids is list && data.assigneeUids.size() <= 25 && (data.assigneeUids.size() == 0 || data.assigneeUids[0] is string)))
+        && (!('linkedContentId' in data) || (data.linkedContentId is string && data.linkedContentId.size() <= 128))
+        && data.approvalStatus is string && data.approvalStatus in ['Scheduled', 'Pending Review', 'Approved']
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'description',
+          'colorHex',
+          'active',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'description',
+          'colorHex',
+          'active',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.description is string && data.description.size() <= 240
+        && data.colorHex is string && data.colorHex.matches('^#[0-9a-fA-F]{6}$')
+        && data.active is bool
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceSettings(data) {
+      return data.keys().hasAll([
+          'academicTerm',
+          'pageName',
+          'defaultCalendarView',
+          'defaultTaskView',
+          'defaultTaskPriority',
+          'manualPublishReminder',
+          'sharedDriveFolderId',
+          'sharedDriveFolderName',
+          'linkedSpreadsheetId',
+          'linkedSpreadsheetTitle',
+          'lastSheetSyncAt',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'academicTerm',
+          'pageName',
+          'defaultCalendarView',
+          'defaultTaskView',
+          'defaultTaskPriority',
+          'manualPublishReminder',
+          'sharedDriveFolderId',
+          'sharedDriveFolderName',
+          'linkedSpreadsheetId',
+          'linkedSpreadsheetTitle',
+          'lastSheetSyncAt',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && data.academicTerm is string && data.academicTerm.size() >= 1 && data.academicTerm.size() <= 120
+        && data.pageName is string && data.pageName.size() >= 1 && data.pageName.size() <= 140
+        && data.defaultCalendarView is string && data.defaultCalendarView in ['month', 'week', 'day']
+        && data.defaultTaskView is string && data.defaultTaskView in ['kanban', 'list']
+        && data.defaultTaskPriority is string && data.defaultTaskPriority in ['Standard', 'High', 'Urgent']
+        && data.manualPublishReminder is bool
+        && data.sharedDriveFolderId is string && data.sharedDriveFolderId.size() <= 256
+        && data.sharedDriveFolderName is string && data.sharedDriveFolderName.size() <= 160
+        && data.linkedSpreadsheetId is string && data.linkedSpreadsheetId.size() <= 256
+        && data.linkedSpreadsheetTitle is string && data.linkedSpreadsheetTitle.size() <= 180
+        && data.lastSheetSyncAt is string && data.lastSheetSyncAt.size() <= 64
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidActivityLog(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'action',
+          'targetType',
+          'targetId',
+          'targetTitle',
+          'details',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'action',
+          'targetType',
+          'targetId',
+          'targetTitle',
+          'details',
+          'createdAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.actorUid is string && data.actorUid == request.auth.uid && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.actorRole is string && data.actorRole in ['team_member', 'team_head']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.targetType is string && data.targetType in ['content', 'task', 'idea', 'calendar', 'member', 'category', 'settings', 'file']
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.targetTitle is string && data.targetTitle.size() <= 200
+        && data.details is string && data.details.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'recipientUid',
+          'title',
+          'message',
+          'type',
+          'targetId',
+          'senderUid',
+          'senderName',
+          'read',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'recipientUid',
+          'title',
+          'message',
+          'type',
+          'targetId',
+          'senderUid',
+          'senderName',
+          'read',
+          'createdAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.recipientUid is string && isValidId(data.recipientUid)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 1200
+        && data.type is string && data.type in ['review_approved', 'review_revision', 'task_assigned', 'general']
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.senderUid is string && isValidId(data.senderUid)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Users Collection (PII isolated to owner or verified Team Head)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isTeamHead());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isTeamHead());
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().role == 'team_member'
+          || (incoming().role == 'team_head' && isTeamHeadRegistrationOpen())
+        );
+
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName',
+              'program',
+              'section',
+              'profilePicture',
+              'schoolId',
+              'updatedAt'
+            ])
+          )
+          || (
+            isTeamHead()
+            && existing().role == 'team_member'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'program',
+              'section',
+              'accountStatus',
+              'teamPosition',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+
+      // User-scoped Google Drive destination preferences
+      match /preferences/{prefId} {
+        allow get: if isValidId(userId) && isValidId(prefId) && prefId == 'drive' && isOwner(userId);
+        allow list: if false;
+        allow create, update: if isValidId(userId)
+          && isValidId(prefId)
+          && prefId == 'drive'
+          && isOwner(userId)
+          && isValidDrivePreference(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+    }
+
+    // 5. Platform Registration Settings (Team Head toggle for adding new Team Head accounts)
+    match /platform_settings/{docId} {
+      allow get: if isValidId(docId) && docId == 'registration' && isSignedIn();
+      allow list: if false;
+
+      allow create, update: if isValidId(docId)
+        && docId == 'registration'
+        && isTeamHead()
+        && isValidRegistrationSettings(incoming());
+
+      allow delete: if false;
+    }
+
+    // 6. Workspace Settings (Team Head Administrative Configuration)
+    match /workspace_settings/{docId} {
+      allow get: if isValidId(docId) && docId == 'general' && isSignedIn();
+      allow list: if false;
+
+      allow create, update: if isValidId(docId)
+        && docId == 'general'
+        && isTeamHead()
+        && isValidWorkspaceSettings(incoming());
+
+      allow delete: if false;
+    }
+
+    // 7. Content Categories (Managed by Team Head, readable by team)
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && isRegisteredAccount();
+      allow list: if isSignedIn() && resource.data.name is string;
+
+      allow create: if isValidId(categoryId)
+        && isTeamHead()
+        && isValidCategory(incoming(), categoryId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(categoryId)
+        && isTeamHead()
+        && isValidCategory(incoming(), categoryId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(categoryId) && isTeamHead();
+    }
+
+    // 8. Content Ideas Collection (Shared Ideation Board)
+    match /ideas/{ideaId} {
+      allow get: if isValidId(ideaId) && isRegisteredAccount();
+      allow list: if isSignedIn()
+        && resource.data.authorUid is string
+        && resource.data.status in ['New Idea', 'For Discussion', 'Shortlisted', 'Approved for Planning', 'Converted to Content', 'Archived'];
+
+      allow create: if isValidId(ideaId)
+        && isRegisteredAccount()
+        && isValidIdea(incoming(), ideaId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().convertedContentId == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isTeamHead()
+          || incoming().status in ['New Idea', 'For Discussion']
+        );
+
+      allow update: if isValidId(ideaId)
+        && isRegisteredAccount()
+        && isValidIdea(incoming(), ideaId)
+        && incoming().id == existing().id
+        && incoming().authorUid == existing().authorUid
+        && incoming().authorName == existing().authorName
+        && incoming().dateSubmitted == existing().dateSubmitted
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isTeamHead()
+          || (
+            isOwner(existing().authorUid)
+            && incoming().status == existing().status
+            && incoming().convertedContentId == existing().convertedContentId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'description',
+              'suggestedCategory',
+              'referenceLink',
+              'updatedAt'
+            ])
+          )
+          || (
+            existing().status == 'Approved for Planning'
+            && incoming().status == 'Converted to Content'
+            && incoming().convertedContentId != ''
+            && existsAfter(/databases/$(database)/documents/contents/$(incoming().convertedContentId))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'convertedContentId',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(ideaId) && isTeamHead();
+    }
+
+    // 9. Content Materials Metadata Collection (Google Docs & Drive References Only)
+    match /contents/{contentId} {
+      allow get: if isValidId(contentId) && (isOwner(existing().ownerUid) || isTeamHead());
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isTeamHead());
+
+      allow create: if isValidId(contentId)
+        && isRegisteredAccount()
+        && isValidContentEntry(incoming(), contentId)
+        && (incoming().ownerUid == request.auth.uid || isTeamHead())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isTeamHead() || incoming().status == 'Draft');
+
+      allow update: if isValidId(contentId)
+        && isRegisteredAccount()
+        && isValidContentEntry(incoming(), contentId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerName == existing().ownerName
+        && incoming().sourceIdeaId == existing().sourceIdeaId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isTeamHead()
+          || (
+            isOwner(existing().ownerUid)
+            && (!('archived' in existing()) || existing().archived == false)
+            && existing().status in ['Draft', 'For Review']
+            && incoming().status in ['Draft', 'For Review']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'category',
+              'brief',
+              'targetDate',
+              'status',
+              'googleDocId',
+              'googleDocUrl',
+              'googleDocTitle',
+              'driveFolderId',
+              'driveAssets',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(contentId) && isTeamHead();
+    }
+
+    // 10. Team & Member Tasks Collection
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isSignedIn() && (
+        existing().assigneeUid == request.auth.uid
+        || ('assigneeUids' in existing() && request.auth.uid in existing().assigneeUids)
+        || isTeamHead()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.assigneeUid == request.auth.uid
+        || ('assigneeUids' in resource.data && request.auth.uid in resource.data.assigneeUids)
+        || isTeamHead()
+      );
+
+      allow create: if isValidId(taskId)
+        && isRegisteredAccount()
+        && isValidTask(incoming(), taskId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isTeamHead()
+          || (incoming().assigneeUid == request.auth.uid && incoming().assignedByUid == request.auth.uid)
+        );
+
+      allow update: if isValidId(taskId)
+        && isRegisteredAccount()
+        && isValidTask(incoming(), taskId)
+        && incoming().id == existing().id
+        && incoming().assignedByUid == existing().assignedByUid
+        && incoming().assignedByName == existing().assignedByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isTeamHead()
+          || (
+            (
+              existing().assigneeUid == request.auth.uid
+              || ('assigneeUids' in existing() && request.auth.uid in existing().assigneeUids)
+            )
+            && existing().status != 'Completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(taskId) && isTeamHead();
+    }
+
+    // 11. Shared Calendar Activities Collection
+    match /calendar_activities/{activityId} {
+      allow get: if isValidId(activityId) && isRegisteredAccount();
+      allow list: if isSignedIn()
+        && resource.data.createdByUid is string
+        && resource.data.approvalStatus in ['Scheduled', 'Pending Review', 'Approved'];
+
+      allow create: if isValidId(activityId)
+        && isRegisteredAccount()
+        && isValidCalendarActivity(incoming(), activityId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isTeamHead()
+          || (
+            incoming().activityKind == 'Publication Schedule'
+            && incoming().approvalStatus == 'Pending Review'
+          )
+          || (
+            incoming().activityKind != 'Publication Schedule'
+            && incoming().approvalStatus == 'Scheduled'
+          )
+        );
+
+      allow update: if isValidId(activityId)
+        && isRegisteredAccount()
+        && isValidCalendarActivity(incoming(), activityId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdByName == existing().createdByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isTeamHead()
+          || (
+            isOwner(existing().createdByUid)
+            && incoming().approvalStatus == existing().approvalStatus
+            && incoming().activityKind == existing().activityKind
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'date',
+              'startTime',
+              'endTime',
+              'category',
+              'locationOrLink',
+              'notes',
+              'assigneeNames',
+              'completed',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(activityId)
+        && isRegisteredAccount()
+        && (isTeamHead() || (isOwner(existing().createdByUid) && existing().approvalStatus != 'Approved'));
+    }
+
+    // 12. Activity Logs Collection (Immutable Audit Trail)
+    match /activity_logs/{logId} {
+      allow get: if isValidId(logId) && isTeamHead();
+      allow list: if isSignedIn() && isTeamHead();
+
+      allow create: if isValidId(logId)
+        && isRegisteredAccount()
+        && isValidActivityLog(incoming(), logId)
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // 13. Member Notifications Collection
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (existing().recipientUid == request.auth.uid || isTeamHead());
+      allow list: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isTeamHead());
+
+      allow create: if isValidId(notifId)
+        && isTeamHead()
+        && isValidNotification(incoming(), notifId)
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if isValidId(notifId)
+        && isSignedIn()
+        && existing().recipientUid == request.auth.uid
+        && isValidNotification(incoming(), notifId)
+        && incoming().id == existing().id
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().senderUid == existing().senderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+      allow delete: if isValidId(notifId) && isTeamHead();
+    }
+  }
+}

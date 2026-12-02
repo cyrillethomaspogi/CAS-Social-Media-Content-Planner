@@ -1,0 +1,475 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered CAS Content Hub member or team head profile stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication user UID."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "program": {
+          "type": "string",
+          "enum": ["BACOMM", "BSSW"]
+        },
+        "section": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "profilePicture": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 45000,
+          "description": "Optional HTTPS avatar URL or compact compressed JPEG/PNG/WEBP data URI."
+        },
+        "schoolId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["team_member", "team_head"]
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["Active", "Suspended"],
+          "description": "Optional Team Head managed account status."
+        },
+        "teamPosition": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional Team Head assigned team responsibility label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "email",
+        "program",
+        "section",
+        "profilePicture",
+        "schoolId",
+        "role",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlatformRegistrationSettings": {
+      "title": "PlatformRegistrationSettings",
+      "description": "Team Head controlled toggle for whether new Team Head account registrations are open.",
+      "type": "object",
+      "properties": {
+        "teamHeadRegistrationOpen": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "format": "email", "minLength": 5, "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamHeadRegistrationOpen", "updatedByUid", "updatedByEmail", "updatedAt"]
+    },
+    "MemberDrivePreference": {
+      "title": "MemberDrivePreference",
+      "description": "User-owned Google Drive folder destination configuration for Docs and asset uploads.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "designatedFolderId": { "type": "string", "minLength": 0, "maxLength": 256 },
+        "designatedFolderName": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "designatedFolderId", "designatedFolderName", "updatedAt"]
+    },
+    "ContentIdeaDoc": {
+      "title": "ContentIdeaDoc",
+      "description": "Shared CAS content idea stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 2000 },
+        "suggestedCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "referenceLink": { "type": "string", "minLength": 0, "maxLength": 2048 },
+        "dateSubmitted": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "New Idea",
+            "For Discussion",
+            "Shortlisted",
+            "Approved for Planning",
+            "Converted to Content",
+            "Archived"
+          ]
+        },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "convertedContentId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "discussionNotes": {
+          "type": "array",
+          "description": "Bounded internal discussion notes (max 40 entries)."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "description",
+        "suggestedCategory",
+        "referenceLink",
+        "dateSubmitted",
+        "status",
+        "authorUid",
+        "authorName",
+        "convertedContentId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContentEntryDoc": {
+      "title": "ContentEntryDoc",
+      "description": "Content metadata and Google Docs / Google Drive references stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "brief": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "targetDate": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "status": {
+          "type": "string",
+          "enum": ["Draft", "For Review", "Approved", "Published"]
+        },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assignedMemberUids": { "type": "array" },
+        "assignedMemberNames": { "type": "array" },
+        "sourceIdeaId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "googleDocId": { "type": "string", "minLength": 0, "maxLength": 256 },
+        "googleDocUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
+        "googleDocTitle": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "driveFolderId": { "type": "string", "minLength": 0, "maxLength": 256 },
+        "driveAssets": { "type": "array" },
+        "archived": { "type": "boolean" },
+        "archivedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "archivedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "reviewHistory": { "type": "array" },
+        "revisionNotes": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "actualPublishDate": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "publishedUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
+        "metrics": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "category",
+        "brief",
+        "targetDate",
+        "status",
+        "ownerUid",
+        "ownerName",
+        "sourceIdeaId",
+        "googleDocId",
+        "googleDocUrl",
+        "googleDocTitle",
+        "driveFolderId",
+        "driveAssets",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberTaskDoc": {
+      "title": "MemberTaskDoc",
+      "description": "Task assignment and progress record stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "startDate": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "deadline": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "priority": { "type": "string", "enum": ["Standard", "High", "Urgent"] },
+        "assignedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assignedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assigneeUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assigneeUids": { "type": "array" },
+        "assigneeNames": { "type": "array" },
+        "status": {
+          "type": "string",
+          "enum": ["Assigned", "To Do", "In Progress", "For Review", "Completed"]
+        },
+        "linkedContentId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "description",
+        "deadline",
+        "priority",
+        "assignedByUid",
+        "assignedByName",
+        "assigneeUid",
+        "status",
+        "linkedContentId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CalendarActivityDoc": {
+      "title": "CalendarActivityDoc",
+      "description": "Shared CAS Content Calendar event distinguishing deadlines, publication schedules, and team activities.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "activityKind": {
+          "type": "string",
+          "enum": [
+            "Activity Deadline",
+            "Publication Schedule",
+            "Team Meeting",
+            "Event Coverage",
+            "Internal Activity",
+            "Production Session",
+            "Content Publication",
+            "Brainstorming",
+            "Content Planning",
+            "Caption Writing",
+            "Graphic Design",
+            "Video Editing",
+            "Content Submission",
+            "Content Review",
+            "Other Team Activities"
+          ]
+        },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "deadlineDate": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "actualPublishDate": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "startTime": { "type": "string", "pattern": "^\\d{2}:\\d{2}$" },
+        "endTime": { "type": "string", "pattern": "^\\d{2}:\\d{2}$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "locationOrLink": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assigneeNames": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "assigneeUids": { "type": "array" },
+        "linkedContentId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "approvalStatus": {
+          "type": "string",
+          "enum": ["Scheduled", "Pending Review", "Approved"]
+        },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "activityKind",
+        "date",
+        "startTime",
+        "endTime",
+        "category",
+        "locationOrLink",
+        "notes",
+        "createdByUid",
+        "createdByName",
+        "assigneeNames",
+        "approvalStatus",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContentCategoryDoc": {
+      "title": "ContentCategoryDoc",
+      "description": "Team Head managed CAS Content Category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "colorHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "colorHex", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "WorkspaceGeneralSettings": {
+      "title": "WorkspaceGeneralSettings",
+      "description": "Team Head workspace configuration for academic term, calendar defaults, task defaults, and shared Drive/Sheets integration.",
+      "type": "object",
+      "properties": {
+        "academicTerm": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "pageName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "defaultCalendarView": { "type": "string", "enum": ["month", "week", "day"] },
+        "defaultTaskView": { "type": "string", "enum": ["kanban", "list"] },
+        "defaultTaskPriority": { "type": "string", "enum": ["Standard", "High", "Urgent"] },
+        "manualPublishReminder": { "type": "boolean" },
+        "sharedDriveFolderId": { "type": "string", "minLength": 0, "maxLength": 256 },
+        "sharedDriveFolderName": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "linkedSpreadsheetId": { "type": "string", "minLength": 0, "maxLength": 256 },
+        "linkedSpreadsheetTitle": { "type": "string", "minLength": 0, "maxLength": 180 },
+        "lastSheetSyncAt": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "academicTerm",
+        "pageName",
+        "defaultCalendarView",
+        "defaultTaskView",
+        "defaultTaskPriority",
+        "manualPublishReminder",
+        "sharedDriveFolderId",
+        "sharedDriveFolderName",
+        "linkedSpreadsheetId",
+        "linkedSpreadsheetTitle",
+        "lastSheetSyncAt",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "ActivityLogDoc": {
+      "title": "ActivityLogDoc",
+      "description": "Immutable administrative and team activity audit entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["team_member", "team_head"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "targetType": {
+          "type": "string",
+          "enum": ["content", "task", "idea", "calendar", "member", "category", "settings", "file"]
+        },
+        "targetId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "targetTitle": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "details": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "actorUid",
+        "actorName",
+        "actorRole",
+        "action",
+        "targetType",
+        "targetId",
+        "targetTitle",
+        "details",
+        "createdAt"
+      ]
+    },
+    "MemberNotificationDoc": {
+      "title": "MemberNotificationDoc",
+      "description": "Notification sent to a CAS team member upon content review or task assignment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 1200 },
+        "type": { "type": "string", "enum": ["review_approved", "review_revision", "task_assigned", "general"] },
+        "targetId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "recipientUid",
+        "title",
+        "message",
+        "type",
+        "targetId",
+        "senderUid",
+        "senderName",
+        "read",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Registered Team Member and Team Head user profiles."
+    },
+    "/users/{userId}/preferences/drive": {
+      "schema": { "$ref": "#/entities/MemberDrivePreference" },
+      "description": "User-configured Google Drive destination folder preference."
+    },
+    "/platform_settings/registration": {
+      "schema": { "$ref": "#/entities/PlatformRegistrationSettings" },
+      "description": "Controls whether new Team Head account registration is enabled or turned off."
+    },
+    "/workspace_settings/general": {
+      "schema": { "$ref": "#/entities/WorkspaceGeneralSettings" },
+      "description": "Team Head shared workspace settings."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/ContentCategoryDoc" },
+      "description": "Team Head managed content categories."
+    },
+    "/ideas/{ideaId}": {
+      "schema": { "$ref": "#/entities/ContentIdeaDoc" },
+      "description": "Shared CAS Content Ideas board stored in Firestore."
+    },
+    "/contents/{contentId}": {
+      "schema": { "$ref": "#/entities/ContentEntryDoc" },
+      "description": "Content metadata, review history, metrics, and Google Docs / Drive references."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/MemberTaskDoc" },
+      "description": "Team and personal task assignments and deadlines."
+    },
+    "/calendar_activities/{activityId}": {
+      "schema": { "$ref": "#/entities/CalendarActivityDoc" },
+      "description": "Shared CAS Content Calendar activities and publication schedules."
+    },
+    "/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLogDoc" },
+      "description": "Immutable activity audit log."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/MemberNotificationDoc" },
+      "description": "User-targeted notifications for reviews and task assignments."
+    }
+  }
+}

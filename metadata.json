@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix CAS Content Hub",
+  "description": "Centralized Content Planning and Management Platform for the College of Arts and Sciences (CAS) Social Media Team.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
