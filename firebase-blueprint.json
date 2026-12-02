@@ -46,18 +46,35 @@
         },
         "role": {
           "type": "string",
-          "enum": ["team_member", "team_head"]
+          "enum": ["team_member", "team_head", "owner"]
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["password", "google.com"],
+          "description": "Authentication provider used to register this account."
+        },
+        "isOwner": {
+          "type": "boolean",
+          "description": "Server-managed Owner privilege flag bound to the claimed Owner UID."
+        },
+        "isAdmin": {
+          "type": "boolean",
+          "description": "Server-managed administrative privilege flag."
         },
         "accountStatus": {
           "type": "string",
           "enum": ["Active", "Suspended"],
-          "description": "Optional Team Head managed account status."
+          "description": "Server-managed account status."
         },
         "teamPosition": {
           "type": "string",
           "minLength": 0,
           "maxLength": 80,
-          "description": "Optional Team Head assigned team responsibility label."
+          "description": "Optional Team Head or Owner assigned team responsibility label."
+        },
+        "authorizationClaims": {
+          "type": "object",
+          "description": "Server-managed authorization claim metadata."
         },
         "createdAt": {
           "type": "string",
@@ -372,7 +389,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "actorRole": { "type": "string", "enum": ["team_member", "team_head"] },
+        "actorRole": { "type": "string", "enum": ["team_member", "team_head", "owner"] },
         "action": { "type": "string", "minLength": 2, "maxLength": 120 },
         "targetType": {
           "type": "string",
@@ -424,16 +441,47 @@
         "read",
         "createdAt"
       ]
+    },
+    "OwnerConfigDoc": {
+      "title": "OwnerConfigDoc",
+      "description": "Protected server-managed singleton binding the Owner role to the claimed Firebase UID.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerFullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "claimed": { "type": "boolean" },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "ownerFullName", "claimed", "claimedAt"]
+    },
+    "TeamHeadLimitConfigDoc": {
+      "title": "TeamHeadLimitConfigDoc",
+      "description": "Owner-configured maximum active Team Head account limit.",
+      "type": "object",
+      "properties": {
+        "maxTeamHeads": { "type": "integer", "minimum": 1 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["maxTeamHeads", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Registered Team Member and Team Head user profiles."
+      "description": "Registered Team Member, Team Head, and Owner user profiles."
     },
     "/users/{userId}/preferences/drive": {
       "schema": { "$ref": "#/entities/MemberDrivePreference" },
       "description": "User-configured Google Drive destination folder preference."
+    },
+    "/system_config/owner": {
+      "schema": { "$ref": "#/entities/OwnerConfigDoc" },
+      "description": "Protected server-managed Owner UID binding record."
+    },
+    "/system_config/team_head_limit": {
+      "schema": { "$ref": "#/entities/TeamHeadLimitConfigDoc" },
+      "description": "Protected server-managed Team Head account limit configuration."
     },
     "/platform_settings/registration": {
       "schema": { "$ref": "#/entities/PlatformRegistrationSettings" },
@@ -441,11 +489,11 @@
     },
     "/workspace_settings/general": {
       "schema": { "$ref": "#/entities/WorkspaceGeneralSettings" },
-      "description": "Team Head shared workspace settings."
+      "description": "Team Head and Owner shared workspace settings."
     },
     "/categories/{categoryId}": {
       "schema": { "$ref": "#/entities/ContentCategoryDoc" },
-      "description": "Team Head managed content categories."
+      "description": "Managed content categories."
     },
     "/ideas/{ideaId}": {
       "schema": { "$ref": "#/entities/ContentIdeaDoc" },

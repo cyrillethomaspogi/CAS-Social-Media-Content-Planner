@@ -277,6 +277,11 @@ export const HeadTeamModule: React.FC<HeadTeamModuleProps> = ({
                           <div className="min-w-0">
                             <p className="truncate font-semibold text-[#141D17]">
                               {u.fullName}
+                              {u.role === 'owner' && (
+                                <span className="ml-1.5 text-[10px] font-semibold text-[#6F4D02]">
+                                  (Owner)
+                                </span>
+                              )}
                               {u.role === 'team_head' && (
                                 <span className="ml-1.5 text-[10px] font-semibold text-[#6B1422]">
                                   (Team Head)

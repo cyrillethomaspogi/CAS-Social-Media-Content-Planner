@@ -5,7 +5,6 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import { User } from 'firebase/auth';
 import {
   ActivityLogEntry,
   CalendarActivity,
@@ -31,12 +30,6 @@ import {
   SEED_TASKS,
   SEED_TEAM_MEMBERS,
 } from '../data/seedData';
-import {
-  getSheetsAccessToken,
-  initGoogleAuth,
-  signInWithGoogleForSheets,
-  signOutGoogleSheets,
-} from '../services/googleAuth';
 import { signOutAccount, UserProfile } from '../services/firebaseClient';
 
 const STORAGE_KEY = 'cas_content_hub_workspace_v2';
@@ -150,14 +143,6 @@ interface WorkspaceContextValue {
   toggleCategoryActive: (id: string) => void;
   updateSettings: (patch: Partial<WorkspaceSettings>) => void;
   resetDemoData: () => void;
-
-  // Google Sheets OAuth state
-  googleUser: User | null;
-  sheetsConnected: boolean;
-  sheetsAuthLoading: boolean;
-  connectGoogleSheets: () => Promise<string | null>;
-  disconnectGoogleSheets: () => Promise<void>;
-  getAccessToken: () => string | null;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -169,10 +154,6 @@ export const WorkspaceProvider: React.FC<{
 }> = ({ children, authenticatedProfile = null, onSignOut }) => {
   const [state, setState] = useState<PersistedWorkspace>(() => loadInitialState());
   const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
-
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
-  const [sheetsConnected, setSheetsConnected] = useState<boolean>(false);
-  const [sheetsAuthLoading, setSheetsAuthLoading] = useState<boolean>(false);
 
   useEffect(() => {
     try {
@@ -219,20 +200,6 @@ export const WorkspaceProvider: React.FC<{
       };
     });
   }, [authenticatedProfile]);
-
-  useEffect(() => {
-    const unsubscribe = initGoogleAuth(
-      (user) => {
-        setGoogleUser(user);
-        setSheetsConnected(true);
-      },
-      (user) => {
-        setGoogleUser(user);
-        setSheetsConnected(Boolean(getSheetsAccessToken()));
-      }
-    );
-    return () => unsubscribe();
-  }, []);
 
   const currentUser = useMemo(() => {
     if (authenticatedProfile) {
@@ -769,25 +736,6 @@ export const WorkspaceProvider: React.FC<{
     setState(fresh);
   };
 
-  // Google Auth
-  const connectGoogleSheets = async (): Promise<string | null> => {
-    setSheetsAuthLoading(true);
-    try {
-      const { user, accessToken } = await signInWithGoogleForSheets();
-      setGoogleUser(user);
-      setSheetsConnected(true);
-      return accessToken;
-    } finally {
-      setSheetsAuthLoading(false);
-    }
-  };
-
-  const disconnectGoogleSheets = async () => {
-    await signOutGoogleSheets();
-    setGoogleUser(null);
-    setSheetsConnected(false);
-  };
-
   const value: WorkspaceContextValue = {
     activeModule,
     setActiveModule,
@@ -829,12 +777,6 @@ export const WorkspaceProvider: React.FC<{
     toggleCategoryActive,
     updateSettings,
     resetDemoData,
-    googleUser,
-    sheetsConnected,
-    sheetsAuthLoading,
-    connectGoogleSheets,
-    disconnectGoogleSheets,
-    getAccessToken: getSheetsAccessToken,
   };
 
   return (

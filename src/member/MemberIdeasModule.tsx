@@ -274,7 +274,7 @@ export const MemberIdeasModule: React.FC<MemberIdeasModuleProps> = ({
               Pitch a Content Idea
             </h2>
             <p className="text-xs text-[#5B665F]">
-              Submitted ideas are stored on the shared CAS Ideas Board (Google Docs &amp; Drive files are created only once approved and converted to content).
+              Submitted ideas are stored on the shared CAS Ideas Board and can be promoted to content plans once approved.
             </p>
           </div>
 

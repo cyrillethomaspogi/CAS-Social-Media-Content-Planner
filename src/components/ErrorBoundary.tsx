@@ -21,12 +21,23 @@ export class ErrorBoundary extends React.Component<
       const parsed = JSON.parse(error.message) as {
         error?: string;
         operationType?: string;
+        path?: string | null;
+        authStatus?: string;
+        userRole?: string;
       };
       if (parsed && parsed.error) {
-        readable =
-          parsed.error.includes('Missing or insufficient permissions')
-            ? 'Access permission check failed for this operation. Please verify your signed-in account and try again.'
-            : parsed.error;
+        if (
+          parsed.error.includes('Missing or insufficient permissions') ||
+          parsed.error.includes('permission-denied')
+        ) {
+          readable = `Missing or insufficient permissions. (Operation: ${
+            parsed.operationType || 'unknown'
+          }, Resource: ${parsed.path || 'unknown'}, Auth: ${
+            parsed.authStatus || 'unknown'
+          }, Role: ${parsed.userRole || 'unknown'})`;
+        } else {
+          readable = parsed.error;
+        }
       }
     } catch {
       if (error?.message) {

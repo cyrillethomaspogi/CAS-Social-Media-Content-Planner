@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Download, FileSpreadsheet } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { useWorkspace } from '../store/useWorkspaceStore';
 
 export const AnalyticsModule: React.FC = () => {
@@ -9,7 +9,6 @@ export const AnalyticsModule: React.FC = () => {
     activities,
     members,
     categories,
-    setActiveModule,
   } = useWorkspace();
 
   const publishedPosts = useMemo(
@@ -136,14 +135,6 @@ export const AnalyticsModule: React.FC = () => {
           >
             <Download className="h-3.5 w-3.5" />
             <span>Download CSV</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('settings')}
-            className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F401D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0A2E14]"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            <span>Sync to Google Sheets</span>
           </button>
         </div>
       </div>

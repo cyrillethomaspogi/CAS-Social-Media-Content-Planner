@@ -6,17 +6,10 @@ import {
   ExternalLink,
   FileText,
   Image as ImageIcon,
-  Loader2,
   MessageSquareWarning,
   RotateCcw,
 } from 'lucide-react';
-import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { UserProfile } from '../services/firebaseClient';
-import {
-  fetchDriveImageBlobUrl,
-  readGoogleDocText,
-  WorkspaceApiError,
-} from '../services/googleWorkspace';
 import {
   formatFirestoreTimestamp,
   HeadContentEntryDoc,
@@ -26,23 +19,17 @@ import {
 interface HeadReviewModuleProps {
   profile: UserProfile;
   contents: HeadContentEntryDoc[];
-  workspaceConnected: boolean;
-  workspaceConnecting: boolean;
-  getWorkspaceToken: () => string | null;
-  onConnectWorkspace: () => Promise<string | null>;
-  onWorkspaceAuthExpired: (msg: string) => void;
 }
 
 type ReviewQueueFilter = 'For Review' | 'Draft' | 'Approved' | 'All';
 
+function toSafeHttpsUrl(url: string): string {
+  return url.startsWith('https://') ? url : '';
+}
+
 export const HeadReviewModule: React.FC<HeadReviewModuleProps> = ({
   profile,
   contents,
-  workspaceConnected,
-  workspaceConnecting,
-  getWorkspaceToken,
-  onConnectWorkspace,
-  onWorkspaceAuthExpired,
 }) => {
   const activeContents = useMemo(
     () => contents.filter((c) => !c.archived),
@@ -55,9 +42,6 @@ export const HeadReviewModule: React.FC<HeadReviewModuleProps> = ({
   const [feedback, setFeedback] = useState('');
   const [submittingDecision, setSubmittingDecision] = useState(false);
 
-  const [docPreviewText, setDocPreviewText] = useState<string | null>(null);
-  const [loadingDocPreview, setLoadingDocPreview] = useState(false);
-  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -73,71 +57,10 @@ export const HeadReviewModule: React.FC<HeadReviewModuleProps> = ({
   );
 
   useEffect(() => {
-    setDocPreviewText(null);
     setFeedback('');
     setNotice(null);
     setErrorMsg(null);
   }, [selectedContent?.id]);
-
-  useEffect(() => {
-    return () => {
-      Object.values(previewUrls).forEach((u) => URL.revokeObjectURL(u));
-    };
-  }, [previewUrls]);
-
-  useEffect(() => {
-    if (!selectedContent || !workspaceConnected) return;
-    const token = getWorkspaceToken();
-    if (!token) return;
-
-    let cancelled = false;
-    selectedContent.driveAssets
-      .filter((a) => !previewUrls[a.fileId])
-      .forEach(async (asset) => {
-        try {
-          const url = await fetchDriveImageBlobUrl(token, asset.fileId);
-          if (cancelled) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          setPreviewUrls((prev) => ({ ...prev, [asset.fileId]: url }));
-        } catch {
-          // Non-fatal preview skip
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedContent, workspaceConnected, getWorkspaceToken, previewUrls]);
-
-  const handleLoadDocPreview = async () => {
-    if (!selectedContent?.googleDocId) return;
-    setErrorMsg(null);
-    setLoadingDocPreview(true);
-    try {
-      let token = getWorkspaceToken();
-      if (!token) token = await onConnectWorkspace();
-      if (!token) {
-        throw new Error(
-          'Connect Google Docs to preview the written caption directly inside Review & Approval.'
-        );
-      }
-      const data = await readGoogleDocText(token, selectedContent.googleDocId);
-      setDocPreviewText(data.text || '(Document is currently empty)');
-    } catch (err: unknown) {
-      if (err instanceof WorkspaceApiError && err.isAuthExpired) {
-        onWorkspaceAuthExpired(
-          'Google Docs session expired. Reconnect to inspect document text.'
-        );
-      }
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Unable to load Google Doc preview.'
-      );
-    } finally {
-      setLoadingDocPreview(false);
-    }
-  };
 
   const handleDecision = async (
     decision: 'Approved' | 'Revision Requested' | 'Returned to Creator'
@@ -192,7 +115,7 @@ export const HeadReviewModule: React.FC<HeadReviewModuleProps> = ({
           Review and Approval
         </h1>
         <p className="mt-1 text-sm text-[#424E46]">
-          Inspect submitted Google Docs captions and Google Drive graphics, approve ready posts, or request revisions with clear feedback.
+          Inspect submitted content briefs, linked document drafts, and asset references, approve ready posts, or request revisions with clear feedback.
         </p>
       </div>
 
@@ -290,7 +213,7 @@ export const HeadReviewModule: React.FC<HeadReviewModuleProps> = ({
                 Select a submission to review
               </p>
               <p className="mt-1 max-w-sm text-xs text-[#5B665F]">
-                Inspect the linked Google Doc caption, Drive graphics, and review history before approving or requesting revisions.
+                Inspect the content brief, linked document URL, attached asset references, and review history before approving or requesting revisions.
               </p>
             </div>
           ) : (
@@ -327,26 +250,17 @@ export const HeadReviewModule: React.FC<HeadReviewModuleProps> = ({
                     : ''}
                 </p>
                 {selectedContent.brief && (
-                  <p className="mt-3 rounded-md border border-[#ECEAE2] bg-[#FAF9F5] p-3 text-xs leading-relaxed text-[#424E46]">
+                  <p className="mt-3 whitespace-pre-wrap rounded-md border border-[#ECEAE2] bg-[#FAF9F5] p-3 text-xs leading-relaxed text-[#424E46]">
                     {selectedContent.brief}
                   </p>
                 )}
               </div>
 
-              {/* Google Doc Inspection */}
+              {/* Linked Document Inspection */}
               <div className="space-y-3 border-b border-[#ECEAE2] pb-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-[#141D17]">
-                    Linked Google Doc Caption
-                  </h3>
-                  {!workspaceConnected && (
-                    <GoogleSignInButton
-                      onClick={() => void onConnectWorkspace()}
-                      disabled={workspaceConnecting}
-                      label="Connect Google Docs"
-                    />
-                  )}
-                </div>
+                <h3 className="text-xs font-semibold text-[#141D17]">
+                  Linked Document Draft
+                </h3>
 
                 {selectedContent.googleDocUrl ? (
                   <div className="space-y-3 rounded-md border border-[#C7DEC9] bg-[#F2F7F3] p-4">
@@ -356,15 +270,17 @@ export const HeadReviewModule: React.FC<HeadReviewModuleProps> = ({
                           selectedContent.title}
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={selectedContent.googleDocUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md bg-[#0F401D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0A2E14]"
-                        >
-                          <span>Open in Google Docs</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
+                        {toSafeHttpsUrl(selectedContent.googleDocUrl) && (
+                          <a
+                            href={toSafeHttpsUrl(selectedContent.googleDocUrl)}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md bg-[#0F401D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0A2E14]"
+                          >
+                            <span>Open Document</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -386,75 +302,54 @@ export const HeadReviewModule: React.FC<HeadReviewModuleProps> = ({
                               : 'Copy Link'}
                           </span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleLoadDocPreview()}
-                          disabled={loadingDocPreview}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#0F401D] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F401D]"
-                        >
-                          {loadingDocPreview && (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          )}
-                          <span>Read Caption Text</span>
-                        </button>
                       </div>
                     </div>
-
-                    {docPreviewText !== null && (
-                      <div className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded border border-[#D5D4CB] bg-white p-3.5 text-xs leading-relaxed text-[#141D17]">
-                        {docPreviewText}
-                      </div>
-                    )}
                   </div>
                 ) : (
-                  <p className="text-xs text-[#6B1422]">
-                    No Google Doc has been linked to this content yet.
+                  <p className="text-xs text-[#5B665F]">
+                    No external document link attached to this submission.
                   </p>
                 )}
               </div>
 
-              {/* Google Drive Assets Inspection */}
+              {/* Attached Visual Assets Inspection */}
               <div className="space-y-3 border-b border-[#ECEAE2] pb-5">
                 <h3 className="text-xs font-semibold text-[#141D17]">
-                  Google Drive Visual Attachments ({selectedContent.driveAssets.length})
+                  Visual Attachments ({selectedContent.driveAssets.length})
                 </h3>
                 {selectedContent.driveAssets.length === 0 ? (
                   <p className="text-xs text-[#5B665F]">
-                    No Google Drive visual files attached.
+                    No external visual links attached.
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {selectedContent.driveAssets.map((asset) => (
-                      <div
-                        key={asset.fileId}
-                        className="overflow-hidden rounded-md border border-[#E4E2D8]"
-                      >
-                        <div className="flex h-32 items-center justify-center bg-[#F3F2EC]">
-                          {previewUrls[asset.fileId] ? (
-                            <img
-                              src={previewUrls[asset.fileId]}
-                              alt={asset.name}
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <ImageIcon className="h-5 w-5 text-[#9B9E9F]" />
+                    {selectedContent.driveAssets.map((asset) => {
+                      const safeAssetUrl = toSafeHttpsUrl(asset.url);
+                      return (
+                        <div
+                          key={asset.fileId}
+                          className="flex items-center justify-between gap-2 rounded-md border border-[#E4E2D8] bg-[#FAF9F5] p-3 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <ImageIcon className="h-4 w-4 shrink-0 text-[#5B665F]" />
+                            <span className="truncate font-medium text-[#141D17]">
+                              {asset.name}
+                            </span>
+                          </div>
+                          {safeAssetUrl && (
+                            <a
+                              href={safeAssetUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex shrink-0 items-center gap-1 font-medium text-[#0F401D] hover:underline"
+                            >
+                              <span>Open</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
                           )}
                         </div>
-                        <div className="flex items-center justify-between gap-2 p-2.5 text-xs">
-                          <span className="truncate font-medium">
-                            {asset.name}
-                          </span>
-                          <a
-                            href={asset.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="shrink-0 font-medium text-[#0F401D] hover:underline"
-                          >
-                            Open
-                          </a>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -747,7 +747,11 @@ export const HeadTasksModule: React.FC<HeadTasksModuleProps> = ({
                         }`}
                       >
                         {u.fullName}
-                        {u.role === 'team_head' ? ' (Head)' : ''}
+                        {u.role === 'owner'
+                          ? ' (Owner)'
+                          : u.role === 'team_head'
+                          ? ' (Head)'
+                          : ''}
                       </button>
                     );
                   })}

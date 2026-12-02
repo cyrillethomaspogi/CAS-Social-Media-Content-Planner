@@ -1,11 +1,16 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  createUserWithEmailAndPassword,
+  deleteUser,
   getAuth,
   GoogleAuthProvider,
+  sendPasswordResetEmail,
   setPersistence,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   User,
 } from 'firebase/auth';
 import {
@@ -44,10 +49,45 @@ export enum OperationType {
   WRITE = 'write',
 }
 
+export type CasProgram = 'BACOMM' | 'BSSW';
+export type CasAccountRole = 'team_member' | 'team_head' | 'owner';
+export type AuthProviderType = 'password' | 'google.com';
+
+export interface UserProfile {
+  uid: string;
+  fullName: string;
+  email: string;
+  program: CasProgram;
+  section: string;
+  profilePicture: string;
+  schoolId: string;
+  role: CasAccountRole;
+  isOwner?: boolean;
+  isAdmin?: boolean;
+  accountStatus?: 'Active' | 'Suspended';
+  teamPosition?: string;
+  authProvider?: AuthProviderType;
+  authorizationClaims?: Record<string, boolean>;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export function isOwnerProfile(profile?: UserProfile | null): boolean {
+  return Boolean(profile && profile.role === 'owner' && profile.isOwner === true);
+}
+
+export function isStaffAdminProfile(profile?: UserProfile | null): boolean {
+  return Boolean(
+    profile && (isOwnerProfile(profile) || profile.role === 'team_head')
+  );
+}
+
 export interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
+  authStatus: string;
+  userRole: string;
   authInfo: {
     userId: string | undefined;
     email: string | null | undefined;
@@ -63,13 +103,84 @@ export interface FirestoreErrorInfo {
   };
 }
 
+let cachedActiveRole = 'unloaded';
+
+export function setActiveDiagnosticRole(role?: string | null) {
+  cachedActiveRole = role ? String(role) : 'unassigned';
+}
+
+export function getAuthStatusLabel(): string {
+  const user = auth.currentUser;
+  if (!user) return 'Signed out';
+  const isGoogle = user.providerData.some(
+    (p) => p.providerId === 'google.com'
+  );
+  const providerLabel = isGoogle
+    ? user.emailVerified
+      ? 'Google (verified)'
+      : 'Google (unverified)'
+    : 'Email/Password';
+  return `Signed in (${providerLabel})`;
+}
+
+export function formatFirestoreErrorMessage(
+  error: unknown,
+  context: {
+    operationType: OperationType;
+    path: string | null;
+    currentRole?: string | null;
+  }
+): string {
+  const rawMessage =
+    error instanceof Error ? error.message : String(error || 'Unknown error');
+
+  if (rawMessage.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMessage) as Partial<FirestoreErrorInfo>;
+      if (parsed.error && parsed.operationType) {
+        return `${parsed.error} (Operation: ${parsed.operationType}, Resource: ${
+          parsed.path || 'unknown'
+        }, Auth: ${parsed.authStatus || getAuthStatusLabel()}, Role: ${
+          parsed.userRole || context.currentRole || cachedActiveRole
+        })`;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+
+  const roleLabel = context.currentRole || cachedActiveRole;
+  const authLabel = getAuthStatusLabel();
+  const pathLabel = context.path || 'unknown';
+
+  const baseReason =
+    code === 'permission-denied' ||
+    rawMessage.includes('Missing or insufficient permissions')
+      ? 'Missing or insufficient permissions.'
+      : rawMessage;
+
+  return `${baseReason} (Operation: ${context.operationType}, Resource: ${pathLabel}, Auth: ${authLabel}, Role: ${roleLabel})`;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
-  path: string | null
+  path: string | null,
+  currentRole?: string | null
 ): never {
+  const authStatus = getAuthStatusLabel();
+  const userRole = currentRole || cachedActiveRole;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authStatus,
+    userRole,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -84,10 +195,18 @@ export function handleFirestoreError(
           photoUrl: provider.photoURL,
         })) || [],
     },
-    operationType,
-    path,
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
+  console.error(
+    'Firestore Error:',
+    JSON.stringify({
+      error: errInfo.error,
+      operationType: errInfo.operationType,
+      path: errInfo.path,
+      authStatus: errInfo.authStatus,
+      userRole: errInfo.userRole,
+      hasUser: Boolean(auth.currentUser?.uid),
+    })
+  );
   throw new Error(JSON.stringify(errInfo));
 }
 
@@ -106,28 +225,18 @@ async function testFirestoreConnection() {
 
 void testFirestoreConnection();
 
-export type CasProgram = 'BACOMM' | 'BSSW';
-export type CasAccountRole = 'team_member' | 'team_head';
-
-export interface UserProfile {
-  uid: string;
-  fullName: string;
-  email: string;
-  program: CasProgram;
-  section: string;
-  profilePicture: string;
-  schoolId: string;
-  role: CasAccountRole;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
 export interface RegistrationFormInput {
   fullName: string;
   program: CasProgram;
   section: string;
   schoolId: string;
   profilePictureFile?: File | null;
+}
+
+export interface ManualRegistrationInput extends RegistrationFormInput {
+  email: string;
+  password: string;
+  confirmPassword: string;
 }
 
 export interface VerifiedSessionResponse {
@@ -146,12 +255,44 @@ export interface TeamHeadAuthorizeResponse {
   email?: string;
   uid?: string;
   profile?: UserProfile;
+  activeTeamHeadCount?: number;
+  maxTeamHeads?: number;
   message?: string;
+}
+
+export interface OwnerClaimStatusResponse {
+  claimed: boolean;
+  callerIsOwner: boolean;
+  callerEligible: boolean;
+  secretConfigured: boolean;
+  iamReady: boolean;
+}
+
+export interface OwnerAdminOverviewResponse {
+  maxTeamHeads: number;
+  activeTeamHeadCount: number;
+  totalTeamHeadCount: number;
+  overLimit: boolean;
+  ownerConfig: {
+    ownerUid: string;
+    ownerEmail: string;
+    ownerName: string;
+    claimedAt: string;
+  } | null;
+  users: UserProfile[];
 }
 
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_PROFILE_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_AVATAR_DATA_URL_LENGTH = 42000;
+export const EMAIL_ADDRESS_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const SCHOOL_ID_REGEX = /^[a-zA-Z0-9-]+$/;
+
+export function inferAuthProvider(user: User): AuthProviderType {
+  return user.providerData.some((p) => p.providerId === 'google.com')
+    ? 'google.com'
+    : 'password';
+}
 
 export function formatFirebaseAuthError(error: unknown): string {
   const code =
@@ -160,6 +301,24 @@ export function formatFirebaseAuthError(error: unknown): string {
       : '';
 
   switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email address or password. Please check your credentials and try again.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/missing-email':
+      return 'Please enter your email address.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email address is already registered. Please sign in or reset your password.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Please use at least 6 characters.';
+    case 'auth/too-many-requests':
+      return 'Too many unsuccessful attempts. Please wait a few moments before trying again or reset your password.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method. Please sign in using your registered email and password.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not currently enabled in Firebase Authentication.';
     case 'auth/popup-closed-by-user':
       return 'Google sign-in was cancelled before completion. Click Continue with Google whenever you are ready.';
     case 'auth/cancelled-popup-request':
@@ -167,13 +326,21 @@ export function formatFirebaseAuthError(error: unknown): string {
     case 'auth/popup-blocked':
       return 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
     case 'auth/network-request-failed':
-      return 'Network error during Google sign-in. Please check your connection and try again.';
+      return 'Network error during authentication. Please check your connection and try again.';
     case 'auth/user-disabled':
-      return 'This Google account has been disabled.';
-    default:
-      return error instanceof Error
-        ? error.message
-        : 'Unable to sign in with Google right now.';
+      return 'This account has been disabled.';
+    default: {
+      if (error instanceof Error) {
+        if (error.message.startsWith('{')) {
+          return formatFirestoreErrorMessage(error, {
+            operationType: OperationType.GET,
+            path: 'users',
+          });
+        }
+        return error.message;
+      }
+      return 'Unable to complete authentication right now.';
+    }
   }
 }
 
@@ -188,14 +355,34 @@ export async function signInWithGoogleAccount(): Promise<User> {
   return result.user;
 }
 
+export async function signInWithEmailPassword(
+  email: string,
+  password: string
+): Promise<User> {
+  const trimmedEmail = email.trim();
+  if (!EMAIL_ADDRESS_REGEX.test(trimmedEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (!password) {
+    throw new Error('Please enter your password.');
+  }
+  const result = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+  return result.user;
+}
+
+export async function sendPasswordRecoveryEmail(email: string): Promise<void> {
+  const trimmedEmail = email.trim();
+  if (!EMAIL_ADDRESS_REGEX.test(trimmedEmail)) {
+    throw new Error('Please enter a valid email address to reset your password.');
+  }
+  await sendPasswordResetEmail(auth, trimmedEmail);
+}
+
 export async function signOutAccount(): Promise<void> {
+  setActiveDiagnosticRole(null);
   await signOut(auth);
 }
 
-/**
- * Compresses a selected avatar locally into a lightweight JPEG/WEBP data URI
- * so profile setup completes instantly without blocking on external bucket uploads.
- */
 export async function uploadProfilePicture(
   _uid: string,
   file: File
@@ -261,23 +448,30 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   try {
     const snap = await getDoc(doc(db, 'users', uid));
     if (!snap.exists()) {
+      setActiveDiagnosticRole('unregistered');
       return null;
     }
-    return snap.data() as UserProfile;
+    const profile = snap.data() as UserProfile;
+    setActiveDiagnosticRole(profile.role);
+    return profile;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
-async function createProfileDirect(
+async function createTeamMemberProfileDirect(
   user: User,
   input: RegistrationFormInput,
-  role: CasAccountRole
+  authProvider: AuthProviderType,
+  precomputedPictureUrl?: string
 ): Promise<UserProfile> {
   const path = `users/${user.uid}`;
-  const profilePictureUrl = input.profilePictureFile
-    ? await uploadProfilePicture(user.uid, input.profilePictureFile)
-    : '';
+  const profilePictureUrl =
+    precomputedPictureUrl !== undefined
+      ? precomputedPictureUrl
+      : input.profilePictureFile
+      ? await uploadProfilePicture(user.uid, input.profilePictureFile)
+      : '';
 
   const nowIso = new Date().toISOString();
   const baseProfile: Omit<UserProfile, 'createdAt' | 'updatedAt'> = {
@@ -288,31 +482,37 @@ async function createProfileDirect(
     section: input.section.trim(),
     profilePicture: profilePictureUrl,
     schoolId: input.schoolId.trim(),
-    role,
+    role: 'team_member',
+    isOwner: false,
+    isAdmin: false,
+    accountStatus: 'Active',
+    authProvider,
   };
 
   try {
+    const existingSnap = await getDoc(doc(db, 'users', user.uid));
+    if (existingSnap.exists()) {
+      throw new Error(
+        'An account profile already exists for this user. Please sign in instead.'
+      );
+    }
+
     await setDoc(doc(db, 'users', user.uid), {
       ...baseProfile,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    setActiveDiagnosticRole('team_member');
     return {
       ...baseProfile,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
   } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code?: unknown }).code || '')
-        : '';
-    if (code === 'permission-denied' && role === 'team_head') {
-      throw new Error(
-        'New Team Head account registration is currently turned off or this Google account is already registered.'
-      );
+    if (error instanceof Error && error.message.includes('already exists')) {
+      throw error;
     }
-    handleFirestoreError(error, OperationType.CREATE, path);
+    handleFirestoreError(error, OperationType.CREATE, path, 'team_member');
   }
 }
 
@@ -320,7 +520,111 @@ export async function registerTeamMemberProfile(
   user: User,
   input: RegistrationFormInput
 ): Promise<UserProfile> {
-  return createProfileDirect(user, input, 'team_member');
+  return createTeamMemberProfileDirect(user, input, inferAuthProvider(user));
+}
+
+export async function registerWithEmailPassword(
+  input: ManualRegistrationInput
+): Promise<UserProfile> {
+  const trimmedName = input.fullName.trim();
+  const trimmedSection = input.section.trim();
+  const trimmedSchoolId = input.schoolId.trim();
+  const trimmedEmail = input.email.trim();
+
+  if (trimmedName.length < 2 || trimmedName.length > 120) {
+    throw new Error('Full Name must be between 2 and 120 characters.');
+  }
+  if (input.program !== 'BACOMM' && input.program !== 'BSSW') {
+    throw new Error('Program must be either BACOMM or BSSW.');
+  }
+  if (trimmedSection.length < 1 || trimmedSection.length > 40) {
+    throw new Error('Section must be between 1 and 40 characters.');
+  }
+  if (
+    !SCHOOL_ID_REGEX.test(trimmedSchoolId) ||
+    trimmedSchoolId.length < 2 ||
+    trimmedSchoolId.length > 40
+  ) {
+    throw new Error('School ID must be 2 to 40 letters, numbers, or hyphens.');
+  }
+  if (!EMAIL_ADDRESS_REGEX.test(trimmedEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (input.password.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+  if (input.password !== input.confirmPassword) {
+    throw new Error('Password and Confirm Password do not match.');
+  }
+
+  const preparedPictureUrl = input.profilePictureFile
+    ? await uploadProfilePicture('pending', input.profilePictureFile)
+    : '';
+
+  const credential = await createUserWithEmailAndPassword(
+    auth,
+    trimmedEmail,
+    input.password
+  );
+  const createdUser = credential.user;
+
+  try {
+    await updateProfile(createdUser, { displayName: trimmedName }).catch(
+      () => undefined
+    );
+    return await createTeamMemberProfileDirect(
+      createdUser,
+      {
+        fullName: trimmedName,
+        program: input.program,
+        section: trimmedSection,
+        schoolId: trimmedSchoolId,
+        profilePictureFile: null,
+      },
+      'password',
+      preparedPictureUrl
+    );
+  } catch (err) {
+    await deleteUser(createdUser).catch(() => undefined);
+    throw err;
+  }
+}
+
+async function parseJsonResponseSafely<T>(res: Response): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    const rawText = await res.text().catch(() => '');
+    const snippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 140);
+    throw new Error(
+      `Server returned an unexpected response (${res.status})${
+        snippet && !snippet.startsWith('<') ? `: ${snippet}` : '.'
+      }`
+    );
+  }
+  return (await res.json()) as T;
+}
+
+async function authorizedApiRequest<T>(
+  user: User,
+  url: string,
+  init: RequestInit = {}
+): Promise<T> {
+  const idToken = await user.getIdToken();
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init.headers || {}),
+    },
+  });
+  const data = await parseJsonResponseSafely<
+    T & { message?: string; error?: string }
+  >(res);
+  if (!res.ok) {
+    throw new Error(data.message || data.error || `Request failed (${res.status}).`);
+  }
+  return data;
 }
 
 export async function fetchVerifiedSession(
@@ -332,7 +636,7 @@ export async function fetchVerifiedSession(
       Authorization: `Bearer ${idToken}`,
     },
   });
-  const data = (await res.json()) as VerifiedSessionResponse;
+  const data = await parseJsonResponseSafely<VerifiedSessionResponse>(res);
   return { ok: res.ok, status: res.status, data };
 }
 
@@ -346,7 +650,7 @@ export async function authorizeTeamHeadAccess(
       'Content-Type': 'application/json',
     },
   });
-  const data = (await res.json()) as TeamHeadAuthorizeResponse;
+  const data = await parseJsonResponseSafely<TeamHeadAuthorizeResponse>(res);
   return { ok: res.ok, status: res.status, data };
 }
 
@@ -354,7 +658,109 @@ export async function registerTeamHeadAccount(
   user: User,
   input: RegistrationFormInput
 ): Promise<UserProfile> {
-  return createProfileDirect(user, input, 'team_head');
+  const profilePicture = input.profilePictureFile
+    ? await uploadProfilePicture(user.uid, input.profilePictureFile)
+    : '';
+
+  const result = await authorizedApiRequest<{
+    ok: boolean;
+    profile: UserProfile;
+  }>(user, '/api/auth/team-head/register', {
+    method: 'POST',
+    body: JSON.stringify({
+      fullName: input.fullName.trim(),
+      program: input.program,
+      section: input.section.trim(),
+      schoolId: input.schoolId.trim(),
+      profilePicture,
+    }),
+  });
+
+  await user.getIdToken(true).catch(() => undefined);
+  setActiveDiagnosticRole(result.profile.role);
+  return result.profile;
+}
+
+export async function fetchOwnerClaimStatus(
+  user: User
+): Promise<OwnerClaimStatusResponse> {
+  return authorizedApiRequest<OwnerClaimStatusResponse>(
+    user,
+    '/api/owner/claim-status',
+    { method: 'GET' }
+  );
+}
+
+export async function claimOwnerAccount(
+  user: User,
+  payload: { claimSecret?: string; setupPassphrase?: string }
+): Promise<UserProfile> {
+  const result = await authorizedApiRequest<{
+    ok: boolean;
+    profile: UserProfile;
+  }>(user, '/api/owner/claim', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  await user.getIdToken(true).catch(() => undefined);
+  setActiveDiagnosticRole(result.profile.role);
+  return result.profile;
+}
+
+export async function fetchOwnerAdminOverview(
+  user: User
+): Promise<OwnerAdminOverviewResponse> {
+  return authorizedApiRequest<OwnerAdminOverviewResponse>(
+    user,
+    '/api/admin/overview',
+    { method: 'GET' }
+  );
+}
+
+export async function updateTeamHeadLimit(
+  user: User,
+  maxTeamHeads: number
+): Promise<{
+  ok: boolean;
+  maxTeamHeads: number;
+  activeTeamHeadCount: number;
+  overLimit: boolean;
+  warning: string | null;
+}> {
+  return authorizedApiRequest(user, '/api/admin/team-head-limit', {
+    method: 'PUT',
+    body: JSON.stringify({ maxTeamHeads }),
+  });
+}
+
+export async function updateUserRoleAsOwner(
+  user: User,
+  targetUid: string,
+  role: 'team_head' | 'team_member'
+): Promise<UserProfile> {
+  const res = await authorizedApiRequest<{
+    ok: boolean;
+    profile: UserProfile;
+  }>(user, `/api/admin/users/${encodeURIComponent(targetUid)}/role`, {
+    method: 'POST',
+    body: JSON.stringify({ role }),
+  });
+  return res.profile;
+}
+
+export async function updateUserStatusAdmin(
+  user: User,
+  targetUid: string,
+  accountStatus: 'Active' | 'Suspended'
+): Promise<UserProfile> {
+  const res = await authorizedApiRequest<{
+    ok: boolean;
+    profile: UserProfile;
+  }>(user, `/api/admin/users/${encodeURIComponent(targetUid)}/status`, {
+    method: 'POST',
+    body: JSON.stringify({ accountStatus }),
+  });
+  return res.profile;
 }
 
 export async function fetchTeamHeadRegistrationStatus(): Promise<boolean> {
@@ -385,6 +791,6 @@ export async function setTeamHeadRegistrationOpen(
     });
     return open;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, OperationType.WRITE, path, actor.role);
   }
 }

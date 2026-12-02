@@ -297,7 +297,7 @@ export const HeadIdeasModule: React.FC<HeadIdeasModuleProps> = ({
             Content Ideas Management
           </h1>
           <p className="mt-1 text-sm text-[#424E46]">
-            Review, shortlist, discuss, and convert CAS content ideas into planned content without auto-generating Google Docs prematurely.
+            Review, shortlist, discuss, and convert CAS content ideas into planned content entries.
           </p>
         </div>
 

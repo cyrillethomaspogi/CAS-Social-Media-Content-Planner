@@ -16,7 +16,7 @@ import { CasHubLogo } from '../components/CasHubLogo';
 import { ResilientImage } from '../components/ResilientImage';
 
 interface LandingPageProps {
-  onNavigate: (path: '/teammember' | '/teamhead') => void;
+  onNavigate: (path: '/teammember' | '/teamhead' | '/privacy' | '/terms') => void;
 }
 
 const FEATURES = [
@@ -552,6 +552,29 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             <p className="font-medium text-[#141D17]">
               College of Arts and Sciences · City College of Cagayan de Oro
             </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-3 md:justify-end">
+              <a
+                href="/privacy"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('/privacy');
+                }}
+                className="font-medium text-[#0F401D] underline-offset-4 hover:underline"
+              >
+                Privacy Policy
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href="/terms"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('/terms');
+                }}
+                className="font-medium text-[#0F401D] underline-offset-4 hover:underline"
+              >
+                Terms of Service
+              </a>
+            </div>
             <p className="mt-1">
               &copy; {new Date().getFullYear()} CAS Content Hub. All rights reserved.
             </p>

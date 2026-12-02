@@ -14,12 +14,21 @@ import {
 import {
   CasProgram,
   db,
+  formatFirestoreErrorMessage,
   handleFirestoreError,
   OperationType,
   uploadProfilePicture,
   UserProfile,
 } from './firebaseClient';
-import { DriveAssetReference } from './googleWorkspace';
+
+export interface DriveAssetReference {
+  fileId: string;
+  name: string;
+  url: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  thumbnailLink?: string;
+  uploadedAt: string;
+}
 
 export const CAS_CONTENT_CATEGORIES = [
   'Academic Announcements',
@@ -233,7 +242,14 @@ export function subscribeSharedIdeas(
       onData(items);
     },
     (error) => {
-      onError(error);
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path,
+          })
+        )
+      );
     }
   );
 }
@@ -356,18 +372,72 @@ export function subscribeMyContents(
   onData: (contents: ContentEntryDoc[]) => void,
   onError: (err: unknown) => void
 ) {
-  const q = query(collection(db, 'contents'), where('ownerUid', '==', uid));
-  return onSnapshot(
-    q,
+  const ownedMap = new Map<string, ContentEntryDoc>();
+  const assignedMap = new Map<string, ContentEntryDoc>();
+
+  const emitMerged = () => {
+    const merged = new Map<string, ContentEntryDoc>(ownedMap);
+    assignedMap.forEach((docItem, id) => merged.set(id, docItem));
+    const items = Array.from(merged.values());
+    items.sort((a, b) => (b.id > a.id ? 1 : -1));
+    onData(items);
+  };
+
+  const ownedQuery = query(
+    collection(db, 'contents'),
+    where('ownerUid', '==', uid)
+  );
+  const assignedQuery = query(
+    collection(db, 'contents'),
+    where('assignedMemberUids', 'array-contains', uid)
+  );
+
+  const unsubOwned = onSnapshot(
+    ownedQuery,
     (snapshot) => {
-      const items = snapshot.docs.map((d) => d.data() as ContentEntryDoc);
-      items.sort((a, b) => (b.id > a.id ? 1 : -1));
-      onData(items);
+      ownedMap.clear();
+      snapshot.docs.forEach((d) =>
+        ownedMap.set(d.id, d.data() as ContentEntryDoc)
+      );
+      emitMerged();
     },
     (error) => {
-      onError(error);
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'contents (ownerUid)',
+          })
+        )
+      );
     }
   );
+
+  const unsubAssigned = onSnapshot(
+    assignedQuery,
+    (snapshot) => {
+      assignedMap.clear();
+      snapshot.docs.forEach((d) =>
+        assignedMap.set(d.id, d.data() as ContentEntryDoc)
+      );
+      emitMerged();
+    },
+    (error) => {
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'contents (assignedMemberUids)',
+          })
+        )
+      );
+    }
+  );
+
+  return () => {
+    unsubOwned();
+    unsubAssigned();
+  };
 }
 
 export async function createContentEntry(
@@ -466,18 +536,72 @@ export function subscribeMyTasks(
   onData: (tasks: MemberTaskDoc[]) => void,
   onError: (err: unknown) => void
 ) {
-  const q = query(collection(db, 'tasks'), where('assigneeUid', '==', uid));
-  return onSnapshot(
-    q,
+  const primaryMap = new Map<string, MemberTaskDoc>();
+  const multiMap = new Map<string, MemberTaskDoc>();
+
+  const emitMerged = () => {
+    const merged = new Map<string, MemberTaskDoc>(primaryMap);
+    multiMap.forEach((docItem, id) => merged.set(id, docItem));
+    const items = Array.from(merged.values());
+    items.sort((a, b) => a.deadline.localeCompare(b.deadline));
+    onData(items);
+  };
+
+  const primaryQuery = query(
+    collection(db, 'tasks'),
+    where('assigneeUid', '==', uid)
+  );
+  const multiQuery = query(
+    collection(db, 'tasks'),
+    where('assigneeUids', 'array-contains', uid)
+  );
+
+  const unsubPrimary = onSnapshot(
+    primaryQuery,
     (snapshot) => {
-      const items = snapshot.docs.map((d) => d.data() as MemberTaskDoc);
-      items.sort((a, b) => a.deadline.localeCompare(b.deadline));
-      onData(items);
+      primaryMap.clear();
+      snapshot.docs.forEach((d) =>
+        primaryMap.set(d.id, d.data() as MemberTaskDoc)
+      );
+      emitMerged();
     },
     (error) => {
-      onError(error);
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'tasks (assigneeUid)',
+          })
+        )
+      );
     }
   );
+
+  const unsubMulti = onSnapshot(
+    multiQuery,
+    (snapshot) => {
+      multiMap.clear();
+      snapshot.docs.forEach((d) =>
+        multiMap.set(d.id, d.data() as MemberTaskDoc)
+      );
+      emitMerged();
+    },
+    (error) => {
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'tasks (assigneeUids)',
+          })
+        )
+      );
+    }
+  );
+
+  return () => {
+    unsubPrimary();
+    unsubMulti();
+  };
 }
 
 export async function createSelfTask(
@@ -536,7 +660,8 @@ export function subscribeCalendarActivities(
   onData: (activities: CalendarActivityDoc[]) => void,
   onError: (err: unknown) => void
 ) {
-  const q = query(collection(db, 'calendar_activities'));
+  const path = 'calendar_activities';
+  const q = query(collection(db, path));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -547,7 +672,14 @@ export function subscribeCalendarActivities(
       onData(items);
     },
     (error) => {
-      onError(error);
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path,
+          })
+        )
+      );
     }
   );
 }

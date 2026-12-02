@@ -11,19 +11,22 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  auth,
   CasProgram,
   db,
+  formatFirestoreErrorMessage,
   handleFirestoreError,
   OperationType,
+  updateUserStatusAdmin,
   UserProfile,
 } from './firebaseClient';
-import { DriveAssetReference } from './googleWorkspace';
 import {
   CalendarActivityDoc,
   CAS_CONTENT_CATEGORIES,
   ContentEntryDoc,
   ContentEntryStatus,
   ContentIdeaDoc,
+  DriveAssetReference,
   IdeaStatus,
   MemberTaskDoc,
   MemberTaskStatus,
@@ -68,7 +71,7 @@ export interface ContentReviewHistoryItem {
   id: string;
   reviewerUid: string;
   reviewerName: string;
-  reviewerRole: 'team_head' | 'team_member';
+  reviewerRole: 'team_head' | 'team_member' | 'owner';
   decision:
     | 'Submitted'
     | 'Approved'
@@ -152,7 +155,7 @@ export interface ActivityLogDoc {
   id: string;
   actorUid: string;
   actorName: string;
-  actorRole: 'team_member' | 'team_head';
+  actorRole: 'team_member' | 'team_head' | 'owner';
   action: string;
   targetType:
     | 'content'
@@ -325,7 +328,15 @@ export function subscribeAllUsers(
       items.sort((a, b) => a.fullName.localeCompare(b.fullName));
       onData(items);
     },
-    (error) => onError(error)
+    (error) =>
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'users',
+          })
+        )
+      )
   );
 }
 
@@ -344,7 +355,15 @@ export function subscribeAllContents(
       );
       onData(items);
     },
-    (error) => onError(error)
+    (error) =>
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'contents',
+          })
+        )
+      )
   );
 }
 
@@ -359,7 +378,15 @@ export function subscribeAllTasks(
       items.sort((a, b) => a.deadline.localeCompare(b.deadline));
       onData(items);
     },
-    (error) => onError(error)
+    (error) =>
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'tasks',
+          })
+        )
+      )
   );
 }
 
@@ -374,7 +401,15 @@ export function subscribeAllIdeas(
       items.sort((a, b) => b.dateSubmitted.localeCompare(a.dateSubmitted));
       onData(items);
     },
-    (error) => onError(error)
+    (error) =>
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'ideas',
+          })
+        )
+      )
   );
 }
 
@@ -393,7 +428,15 @@ export function subscribeHeadCalendarActivities(
       );
       onData(items);
     },
-    (error) => onError(error)
+    (error) =>
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'calendar_activities',
+          })
+        )
+      )
   );
 }
 
@@ -408,7 +451,15 @@ export function subscribeCategories(
       items.sort((a, b) => a.name.localeCompare(b.name));
       onData(items);
     },
-    (error) => onError(error)
+    (error) =>
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'categories',
+          })
+        )
+      )
   );
 }
 
@@ -427,7 +478,15 @@ export function subscribeActivityLogs(
       );
       onData(items);
     },
-    (error) => onError(error)
+    (error) =>
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.LIST,
+            path: 'activity_logs',
+          })
+        )
+      )
   );
 }
 
@@ -440,7 +499,15 @@ export function subscribeWorkspaceSettings(
     (snap) => {
       onData(snap.exists() ? (snap.data() as WorkspaceGeneralSettings) : null);
     },
-    (error) => onError(error)
+    (error) =>
+      onError(
+        new Error(
+          formatFirestoreErrorMessage(error, {
+            operationType: OperationType.GET,
+            path: 'workspace_settings/general',
+          })
+        )
+      )
   );
 }
 
@@ -460,14 +527,27 @@ export async function updateMemberAdminMetadata(
     throw new Error('Only Team Member administrative details can be updated here.');
   }
   const path = `users/${targetMember.uid}`;
+  const currentStatus = targetMember.accountStatus || 'Active';
+
   try {
     await updateDoc(doc(db, 'users', targetMember.uid), {
       program: patch.program,
       section: patch.section.trim().slice(0, 40),
       teamPosition: patch.teamPosition.trim().slice(0, 80),
-      accountStatus: patch.accountStatus,
       updatedAt: serverTimestamp(),
     });
+
+    if (patch.accountStatus !== currentStatus) {
+      if (!auth.currentUser) {
+        throw new Error('Authentication session required to update account status.');
+      }
+      await updateUserStatusAdmin(
+        auth.currentUser,
+        targetMember.uid,
+        patch.accountStatus
+      );
+    }
+
     await recordActivityLog(actor, {
       action: 'Updated team member details',
       targetType: 'member',
@@ -476,7 +556,14 @@ export async function updateMemberAdminMetadata(
       details: `${patch.program} · Section ${patch.section.trim()} (${patch.accountStatus})`,
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    if (
+      error instanceof Error &&
+      !error.message.startsWith('{') &&
+      !error.message.includes('permission-denied')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path, actor.role);
   }
 }
 
@@ -1192,7 +1279,7 @@ export async function submitHeadContentReview(
     id: genId('rev'),
     reviewerUid: actor.uid,
     reviewerName: actor.fullName.slice(0, 120),
-    reviewerRole: 'team_head',
+    reviewerRole: actor.role === 'owner' ? 'owner' : 'team_head',
     decision,
     feedback: feedback.trim().slice(0, 1500),
     timestamp: new Date().toISOString(),
@@ -1266,7 +1353,7 @@ export async function deleteArchivedContentMetadata(
       targetType: 'content',
       targetId: content.id,
       targetTitle: content.title,
-      details: 'Google Docs and Drive files were preserved.',
+      details: 'External linked files were preserved.',
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);

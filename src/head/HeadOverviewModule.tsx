@@ -141,7 +141,12 @@ export const HeadOverviewModule: React.FC<HeadOverviewModuleProps> = ({
         return {
           uid: u.uid,
           name: u.fullName,
-          role: u.role === 'team_head' ? 'Team Head' : 'Member',
+          role:
+            u.role === 'owner'
+              ? 'Owner'
+              : u.role === 'team_head'
+              ? 'Team Head'
+              : 'Member',
           total: authoredContent + submittedIdeas + doneTasks,
           authoredContent,
           submittedIdeas,
@@ -308,7 +313,7 @@ export const HeadOverviewModule: React.FC<HeadOverviewModuleProps> = ({
                 Team Activity Overview
               </h2>
               <p className="text-xs text-[#5B665F]">
-                Live updates across ideas, content entries, tasks, and Drive uploads.
+                Live updates across ideas, content entries, tasks, and reviews.
               </p>
             </div>
           </div>

@@ -1,16 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { UserProfile } from '../services/firebaseClient';
 import {
-  authorizeGoogleWorkspace,
-  getWorkspaceAccessToken,
-  subscribeWorkspaceConnection,
-} from '../services/googleAuth';
-import {
   CalendarActivityDoc,
   ContentEntryDoc,
   ContentIdeaDoc,
-  loadMemberDrivePreference,
-  MemberDrivePreference,
   MemberTaskDoc,
   subscribeCalendarActivities,
   subscribeMyContents,
@@ -22,7 +15,6 @@ import { MemberCalendarModule } from './MemberCalendarModule';
 import { MemberContentModule } from './MemberContentModule';
 import { MemberIdeasModule } from './MemberIdeasModule';
 import { MemberOverviewModule } from './MemberOverviewModule';
-import { MemberSharedFilesModule } from './MemberSharedFilesModule';
 import { MemberTasksModule } from './MemberTasksModule';
 import { MemberNavSection, MemberWorkspaceShell } from './MemberWorkspaceShell';
 
@@ -44,16 +36,7 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
   const [contents, setContents] = useState<ContentEntryDoc[]>([]);
   const [tasks, setTasks] = useState<MemberTaskDoc[]>([]);
   const [activities, setActivities] = useState<CalendarActivityDoc[]>([]);
-  const [drivePreference, setDrivePreference] =
-    useState<MemberDrivePreference | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
-
-  // Google Workspace (Docs + Drive) authorization state
-  const [workspaceConnected, setWorkspaceConnected] = useState(
-    Boolean(getWorkspaceAccessToken())
-  );
-  const [workspaceConnecting, setWorkspaceConnecting] = useState(false);
-  const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
 
   // Cross-module quick action triggers
   const [openCreateContentTrigger, setOpenCreateContentTrigger] =
@@ -64,21 +47,6 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
   const [openSubmitIdeaTrigger, setOpenSubmitIdeaTrigger] = useState(false);
 
   useEffect(() => {
-    return subscribeWorkspaceConnection((connected) => {
-      setWorkspaceConnected(connected);
-    });
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-
-    loadMemberDrivePreference(profile.uid)
-      .then((pref) => {
-        if (active) setDrivePreference(pref);
-      })
-      .catch(() => {
-        // Non-blocking initial load
-      });
 
     const unsubIdeas = subscribeSharedIdeas(
       (data) => setIdeas(data),
@@ -114,35 +82,12 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
     );
 
     return () => {
-      active = false;
       unsubIdeas();
       unsubContents();
       unsubTasks();
       unsubCalendar();
     };
   }, [profile.uid]);
-
-  const handleConnectWorkspace = useCallback(async (): Promise<string | null> => {
-    setWorkspaceConnecting(true);
-    setWorkspaceNotice(null);
-    try {
-      const { accessToken } = await authorizeGoogleWorkspace();
-      return accessToken;
-    } catch (err: unknown) {
-      setWorkspaceNotice(
-        err instanceof Error
-          ? err.message
-          : 'Unable to authorize Google Docs and Drive access.'
-      );
-      return null;
-    } finally {
-      setWorkspaceConnecting(false);
-    }
-  }, []);
-
-  const handleWorkspaceAuthExpired = useCallback((msg: string) => {
-    setWorkspaceNotice(msg);
-  }, []);
 
   const clearContentTriggers = useCallback(() => {
     setOpenCreateContentTrigger(false);
@@ -197,7 +142,7 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
           <MemberIdeasModule
             profile={profile}
             ideas={ideas}
-            drivePreference={drivePreference}
+            drivePreference={null}
             initialOpenSubmitForm={openSubmitIdeaTrigger}
             onClearInitialSubmit={clearIdeaTrigger}
             onIdeaConverted={(contentId) => {
@@ -212,42 +157,16 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
           <MemberContentModule
             profile={profile}
             contents={contents}
-            drivePreference={drivePreference}
             initialSelectedContentId={selectedContentIdTrigger}
             initialOpenCreateForm={openCreateContentTrigger}
             onClearInitialTriggers={clearContentTriggers}
-            workspaceConnected={workspaceConnected}
-            workspaceConnecting={workspaceConnecting}
-            getWorkspaceToken={getWorkspaceAccessToken}
-            onConnectWorkspace={handleConnectWorkspace}
-            onWorkspaceAuthExpired={handleWorkspaceAuthExpired}
-          />
-        );
-      case 'files':
-        return (
-          <MemberSharedFilesModule
-            profile={profile}
-            drivePreference={drivePreference}
-            workspaceConnected={workspaceConnected}
-            workspaceConnecting={workspaceConnecting}
-            getWorkspaceToken={getWorkspaceAccessToken}
-            onConnectWorkspace={handleConnectWorkspace}
-            onWorkspaceAuthExpired={handleWorkspaceAuthExpired}
-            onDrivePreferenceUpdated={setDrivePreference}
           />
         );
       case 'account':
         return (
           <MemberAccountSettingsModule
             profile={profile}
-            drivePreference={drivePreference}
-            workspaceConnected={workspaceConnected}
-            workspaceConnecting={workspaceConnecting}
-            getWorkspaceToken={getWorkspaceAccessToken}
-            onConnectWorkspace={handleConnectWorkspace}
-            onWorkspaceAuthExpired={handleWorkspaceAuthExpired}
             onProfileUpdated={onProfileUpdated}
-            onDrivePreferenceUpdated={setDrivePreference}
           />
         );
       default:
@@ -260,12 +179,6 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
       profile={profile}
       activeSection={activeSection}
       onSelectSection={setActiveSection}
-      workspaceConnected={workspaceConnected}
-      workspaceConnecting={workspaceConnecting}
-      workspaceNotice={workspaceNotice}
-      onConnectWorkspace={async () => {
-        await handleConnectWorkspace();
-      }}
       onSignOut={onSignOut}
     >
       {syncError && (

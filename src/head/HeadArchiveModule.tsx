@@ -127,7 +127,7 @@ export const HeadArchiveModule: React.FC<HeadArchiveModuleProps> = ({
           Content Archive
         </h1>
         <p className="mt-1 text-sm text-[#424E46]">
-          Review archived content entries and ideas. Archiving or deleting hub metadata never deletes your Google Docs or Google Drive files.
+          Review archived content entries and ideas. Archiving or deleting hub metadata never deletes external linked files.
         </p>
       </div>
 
@@ -224,7 +224,7 @@ export const HeadArchiveModule: React.FC<HeadArchiveModuleProps> = ({
                     )}
                     {item.driveAssets.length > 0 && (
                       <span className="text-[#424E46]">
-                        {item.driveAssets.length} Google Drive file(s) preserved
+                        {item.driveAssets.length} attached file link(s) preserved
                       </span>
                     )}
                   </div>
@@ -305,7 +305,7 @@ export const HeadArchiveModule: React.FC<HeadArchiveModuleProps> = ({
       <ConfirmDialog
         open={Boolean(deleteContentTarget)}
         title="Permanently delete content record?"
-        description={`Delete "${deleteContentTarget?.title || ''}" from CAS Content Hub? Its Google Docs and Google Drive files will NOT be deleted.`}
+        description={`Delete "${deleteContentTarget?.title || ''}" from CAS Content Hub? External linked files will NOT be deleted.`}
         confirmLabel="Delete Metadata"
         destructive
         busy={busy}

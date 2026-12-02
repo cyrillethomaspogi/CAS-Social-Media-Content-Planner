@@ -4,34 +4,21 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Edit3,
   ExternalLink,
-  Eye,
   FilePlus2,
   FileText,
-  FolderOpen,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Plus,
   Search,
-  Upload,
+  Trash2,
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { UserProfile } from '../services/firebaseClient';
 import {
-  createGoogleDocWithContent,
-  DriveAssetReference,
-  fetchDriveImageBlobUrl,
-  readGoogleDocText,
-  updateGoogleDocText,
-  uploadImageToDrive,
-  WorkspaceApiError,
-} from '../services/googleWorkspace';
-import {
   ContentEntryStatus,
-  MemberDrivePreference,
   todayISODate,
 } from '../services/memberFirestore';
 import {
@@ -48,18 +35,10 @@ interface HeadContentModuleProps {
   contents: HeadContentEntryDoc[];
   users: ManagedUserProfile[];
   categoryNames: string[];
-  drivePreference: MemberDrivePreference | null;
-  sharedDriveFolderId?: string;
-  sharedDriveFolderName?: string;
   manualPublishReminder?: boolean;
   initialSelectedContentId?: string | null;
   initialOpenCreateForm?: boolean;
   onClearInitialTriggers?: () => void;
-  workspaceConnected: boolean;
-  workspaceConnecting: boolean;
-  getWorkspaceToken: () => string | null;
-  onConnectWorkspace: () => Promise<string | null>;
-  onWorkspaceAuthExpired: (msg: string) => void;
 }
 
 const CONTENT_STATUSES: ContentEntryStatus[] = [
@@ -73,23 +52,42 @@ function toSafeHttpsUrl(url: string): string {
   return url.startsWith('https://') ? url : '';
 }
 
+function validateOptionalGoogleDocUrl(raw: string): {
+  valid: boolean;
+  url: string;
+  docId: string;
+  error?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, url: '', docId: '' };
+  }
+  if (!trimmed.startsWith('https://docs.google.com/')) {
+    return {
+      valid: false,
+      url: '',
+      docId: '',
+      error:
+        'Document link must start with https://docs.google.com/ or be left blank.',
+    };
+  }
+  const match = trimmed.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  return {
+    valid: true,
+    url: trimmed.slice(0, 2048),
+    docId: match?.[1] ? match[1].slice(0, 256) : '',
+  };
+}
+
 export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
   profile,
   contents,
   users,
   categoryNames,
-  drivePreference,
-  sharedDriveFolderId,
-  sharedDriveFolderName,
   manualPublishReminder = true,
   initialSelectedContentId,
   initialOpenCreateForm,
   onClearInitialTriggers,
-  workspaceConnected,
-  workspaceConnecting,
-  getWorkspaceToken,
-  onConnectWorkspace,
-  onWorkspaceAuthExpired,
 }) => {
   const activeContents = useMemo(
     () => contents.filter((c) => !c.archived),
@@ -120,7 +118,7 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
   const [newAssignedUids, setNewAssignedUids] = useState<string[]>([
     profile.uid,
   ]);
-  const [newInitialCopy, setNewInitialCopy] = useState('');
+  const [newDocUrl, setNewDocUrl] = useState('');
   const [creatingContent, setCreatingContent] = useState(false);
 
   // Selected content edit state
@@ -132,24 +130,10 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
   const [editAssignedUids, setEditAssignedUids] = useState<string[]>([]);
   const [savingMeta, setSavingMeta] = useState(false);
 
-  // Google Docs state
-  const [draftDocText, setDraftDocText] = useState('');
-  const [creatingDoc, setCreatingDoc] = useState(false);
-  const [loadingDocEditor, setLoadingDocEditor] = useState(false);
-  const [isEditingDoc, setIsEditingDoc] = useState(false);
-  const [editedDocText, setEditedDocText] = useState('');
-  const [confirmDocSaveOpen, setConfirmDocSaveOpen] = useState(false);
-  const [savingDocEdit, setSavingDocEdit] = useState(false);
-
-  // Drive upload & preview state
-  const [selectedImageFile, setSelectedImageFile] = useState<File | null>(null);
-  const [uploadingImage, setUploadingImage] = useState(false);
-  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
-  const [loadingPreviewIds, setLoadingPreviewIds] = useState<
-    Record<string, boolean>
-  >({});
-  const [lightboxAsset, setLightboxAsset] =
-    useState<DriveAssetReference | null>(null);
+  // Document link editor state
+  const [docUrlInput, setDocUrlInput] = useState('');
+  const [docTitleInput, setDocTitleInput] = useState('');
+  const [savingDocLink, setSavingDocLink] = useState(false);
 
   // Archive confirm
   const [confirmArchiveOpen, setConfirmArchiveOpen] = useState(false);
@@ -159,11 +143,6 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-
-  const effectiveFolderId =
-    sharedDriveFolderId || drivePreference?.designatedFolderId || '';
-  const effectiveFolderName =
-    sharedDriveFolderName || drivePreference?.designatedFolderName || '';
 
   useEffect(() => {
     if (initialSelectedContentId) {
@@ -228,70 +207,11 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
         ? selectedContent.assignedMemberUids
         : [selectedContent.ownerUid]
     );
-    setDraftDocText('');
-    setIsEditingDoc(false);
-    setEditedDocText('');
-    setSelectedImageFile(null);
+    setDocUrlInput(selectedContent.googleDocUrl || '');
+    setDocTitleInput(selectedContent.googleDocTitle || '');
     setActionError(null);
     setActionSuccess(null);
   }, [selectedContent?.id]);
-
-  useEffect(() => {
-    return () => {
-      Object.values(previewUrls).forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [previewUrls]);
-
-  useEffect(() => {
-    if (!selectedContent || !workspaceConnected) return;
-    const token = getWorkspaceToken();
-    if (!token) return;
-
-    let cancelled = false;
-    const toLoad = selectedContent.driveAssets.filter(
-      (a) => !previewUrls[a.fileId] && !loadingPreviewIds[a.fileId]
-    );
-    if (toLoad.length === 0) return;
-
-    toLoad.forEach(async (asset) => {
-      setLoadingPreviewIds((prev) => ({ ...prev, [asset.fileId]: true }));
-      try {
-        const blobUrl = await fetchDriveImageBlobUrl(token, asset.fileId);
-        if (cancelled) {
-          URL.revokeObjectURL(blobUrl);
-          return;
-        }
-        setPreviewUrls((prev) => ({ ...prev, [asset.fileId]: blobUrl }));
-      } catch (err: unknown) {
-        if (err instanceof WorkspaceApiError && err.isAuthExpired) {
-          onWorkspaceAuthExpired(
-            'Google Drive authorization expired. Reconnect to view asset previews.'
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingPreviewIds((prev) => ({ ...prev, [asset.fileId]: false }));
-        }
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    selectedContent,
-    workspaceConnected,
-    getWorkspaceToken,
-    previewUrls,
-    loadingPreviewIds,
-    onWorkspaceAuthExpired,
-  ]);
-
-  const ensureWorkspaceToken = async (): Promise<string | null> => {
-    const existing = getWorkspaceToken();
-    if (existing) return existing;
-    return await onConnectWorkspace();
-  };
 
   const handleCopy = async (key: string, value: string) => {
     try {
@@ -323,33 +243,14 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
       return;
     }
 
+    const docCheck = validateOptionalGoogleDocUrl(newDocUrl);
+    if (!docCheck.valid) {
+      setActionError(docCheck.error || 'Invalid document URL.');
+      return;
+    }
+
     setCreatingContent(true);
     try {
-      let docInfo: {
-        googleDocId?: string;
-        googleDocUrl?: string;
-        googleDocTitle?: string;
-      } = {};
-
-      if (newInitialCopy.trim()) {
-        const token = await ensureWorkspaceToken();
-        if (!token) {
-          throw new Error(
-            'Google Docs authorization is required to generate the linked Google Doc.'
-          );
-        }
-        const docRes = await createGoogleDocWithContent(token, {
-          title: newTitle.trim(),
-          writtenContent: newInitialCopy,
-          folderId: effectiveFolderId || undefined,
-        });
-        docInfo = {
-          googleDocId: docRes.documentId,
-          googleDocUrl: docRes.documentUrl,
-          googleDocTitle: docRes.title,
-        };
-      }
-
       const assignedUids =
         newAssignedUids.length > 0 ? newAssignedUids : [profile.uid];
       const assignedNames = users
@@ -364,27 +265,19 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
         assignedMemberUids: assignedUids,
         assignedMemberNames:
           assignedNames.length > 0 ? assignedNames : [profile.fullName],
-        driveFolderId: effectiveFolderId,
-        ...docInfo,
+        googleDocId: docCheck.docId,
+        googleDocUrl: docCheck.url,
+        googleDocTitle: docCheck.url ? newTitle.trim() : '',
       });
 
       setNewTitle('');
       setNewBrief('');
-      setNewInitialCopy('');
+      setNewDocUrl('');
       setNewTargetDate(todayISODate());
       setShowCreateForm(false);
       setSelectedId(created.id);
-      setActionSuccess(
-        docInfo.googleDocUrl
-          ? 'Content entry and linked Google Doc created.'
-          : 'Content entry created. Add a Google Doc and Drive graphics below.'
-      );
+      setActionSuccess('Content entry created and saved to Firestore.');
     } catch (err: unknown) {
-      if (err instanceof WorkspaceApiError && err.isAuthExpired) {
-        onWorkspaceAuthExpired(
-          'Google Docs session expired. Please reconnect and retry.'
-        );
-      }
       setActionError(
         err instanceof Error ? err.message : 'Unable to create content entry.'
       );
@@ -440,154 +333,64 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
     }
   };
 
-  const handleCreateGoogleDoc = async () => {
+  const handleSaveDocumentLink = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!selectedContent) return;
     setActionError(null);
     setActionSuccess(null);
-    setCreatingDoc(true);
+
+    const docCheck = validateOptionalGoogleDocUrl(docUrlInput);
+    if (!docCheck.valid) {
+      setActionError(docCheck.error || 'Invalid document URL.');
+      return;
+    }
+
+    setSavingDocLink(true);
     try {
-      const token = await ensureWorkspaceToken();
-      if (!token) {
-        throw new Error('Authorize Google Docs first to create the document.');
-      }
-
-      const initialBody =
-        draftDocText.trim() ||
-        `${selectedContent.title}\n\nCategory: ${selectedContent.category}\n${
-          selectedContent.brief ? `Brief: ${selectedContent.brief}\n` : ''
-        }`;
-
-      const docRes = await createGoogleDocWithContent(token, {
-        title: selectedContent.title,
-        writtenContent: initialBody,
-        folderId:
-          effectiveFolderId || selectedContent.driveFolderId || undefined,
-      });
-
       await updateHeadContentEntry(
         profile,
         selectedContent.id,
         {
-          googleDocId: docRes.documentId,
-          googleDocUrl: docRes.documentUrl,
-          googleDocTitle: docRes.title,
-          driveFolderId: effectiveFolderId || selectedContent.driveFolderId,
+          googleDocId: docCheck.docId,
+          googleDocUrl: docCheck.url,
+          googleDocTitle: docCheck.url
+            ? docTitleInput.trim() || selectedContent.title
+            : '',
         },
-        'Linked Google Doc to content'
+        docCheck.url ? 'Updated document reference link' : 'Cleared document reference link'
       );
-      setDraftDocText('');
-      setActionSuccess(`Created Google Doc "${docRes.title}".`);
+      setActionSuccess(
+        docCheck.url
+          ? 'Document reference link saved.'
+          : 'Document reference link cleared.'
+      );
     } catch (err: unknown) {
-      if (err instanceof WorkspaceApiError && err.isAuthExpired) {
-        onWorkspaceAuthExpired(
-          'Google Docs session expired. Reconnect and try again.'
-        );
-      }
       setActionError(
-        err instanceof Error ? err.message : 'Failed to create Google Doc.'
+        err instanceof Error ? err.message : 'Unable to save document link.'
       );
     } finally {
-      setCreatingDoc(false);
+      setSavingDocLink(false);
     }
   };
 
-  const handleOpenDocEditor = async () => {
-    if (!selectedContent?.googleDocId) return;
-    setActionError(null);
-    setLoadingDocEditor(true);
-    try {
-      const token = await ensureWorkspaceToken();
-      if (!token) {
-        throw new Error('Authorize Google Docs to load document text.');
-      }
-      const data = await readGoogleDocText(token, selectedContent.googleDocId);
-      setEditedDocText(data.text);
-      setIsEditingDoc(true);
-    } catch (err: unknown) {
-      if (err instanceof WorkspaceApiError && err.isAuthExpired) {
-        onWorkspaceAuthExpired(
-          'Google Docs session expired. Reconnect to edit.'
-        );
-      }
-      setActionError(
-        err instanceof Error ? err.message : 'Unable to read Google Doc.'
-      );
-    } finally {
-      setLoadingDocEditor(false);
-    }
-  };
-
-  const handleConfirmSaveDoc = async () => {
-    if (!selectedContent?.googleDocId) return;
-    setSavingDocEdit(true);
+  const handleRemoveAssetReference = async (fileId: string) => {
+    if (!selectedContent) return;
     setActionError(null);
     try {
-      const token = await ensureWorkspaceToken();
-      if (!token) throw new Error('Google Docs authorization required.');
-      await updateGoogleDocText(
-        token,
-        selectedContent.googleDocId,
-        editedDocText
+      const remaining = selectedContent.driveAssets.filter(
+        (asset) => asset.fileId !== fileId
       );
-      setConfirmDocSaveOpen(false);
-      setIsEditingDoc(false);
-      setActionSuccess('Google Doc updated.');
-    } catch (err: unknown) {
-      setConfirmDocSaveOpen(false);
-      setActionError(
-        err instanceof Error ? err.message : 'Failed to update Google Doc.'
-      );
-    } finally {
-      setSavingDocEdit(false);
-    }
-  };
-
-  const handleUploadDriveImage = async () => {
-    if (!selectedContent || !selectedImageFile) return;
-    setActionError(null);
-    setUploadingImage(true);
-    try {
-      const token = await ensureWorkspaceToken();
-      if (!token) {
-        throw new Error('Authorize Google Drive to upload image assets.');
-      }
-
-      const targetFolder =
-        effectiveFolderId || selectedContent.driveFolderId || undefined;
-      const uploaded = await uploadImageToDrive(
-        token,
-        selectedImageFile,
-        targetFolder
-      );
-      const nextAssets = [...selectedContent.driveAssets, uploaded].slice(0, 20);
       await updateHeadContentEntry(
         profile,
         selectedContent.id,
-        {
-          driveAssets: nextAssets,
-          driveFolderId: targetFolder || '',
-        },
-        'Uploaded Google Drive graphic'
+        { driveAssets: remaining },
+        'Removed attached asset reference'
       );
-      try {
-        const blobUrl = await fetchDriveImageBlobUrl(token, uploaded.fileId);
-        setPreviewUrls((prev) => ({ ...prev, [uploaded.fileId]: blobUrl }));
-      } catch {
-        // Non-fatal
-      }
-      setSelectedImageFile(null);
-      setActionSuccess(`Uploaded "${uploaded.name}" to Google Drive.`);
+      setActionSuccess('Asset reference removed from content entry.');
     } catch (err: unknown) {
-      if (err instanceof WorkspaceApiError && err.isAuthExpired) {
-        onWorkspaceAuthExpired(
-          'Google Drive session expired. Reconnect and try uploading again.'
-        );
-      }
       setActionError(
-        err instanceof Error ? err.message : 'Failed to upload Drive asset.'
+        err instanceof Error ? err.message : 'Unable to remove asset reference.'
       );
-    } finally {
-      setUploadingImage(false);
     }
   };
 
@@ -598,9 +401,7 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
       await archiveOrRestoreContent(profile, selectedContent, true);
       setConfirmArchiveOpen(false);
       setSelectedId(null);
-      setActionSuccess(
-        'Content moved to Content Archive. Linked Google Docs and Drive files remain intact.'
-      );
+      setActionSuccess('Content moved to Content Archive.');
     } catch (err: unknown) {
       setConfirmArchiveOpen(false);
       setActionError(
@@ -620,7 +421,7 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
             Content Management
           </h1>
           <p className="mt-1 text-sm text-[#424E46]">
-            Supervise all team content and create your own materials with Google Docs captions and Google Drive visuals.
+            Supervise all team content entries, coordinate assignments, manage briefs and draft links, and track approval stages.
           </p>
         </div>
 
@@ -659,20 +460,13 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
           onSubmit={handleCreateContent}
           className="space-y-4 rounded-lg border border-[#D5DED6] bg-white p-6"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEAE2] pb-3">
-            <div>
-              <h2 className="font-editorial text-lg font-semibold text-[#141D17]">
-                Create Team or Personal Content
-              </h2>
-              <p className="text-xs text-[#5B665F]">
-                Captions are stored in Google Docs; metadata and references stay in Firestore.
-              </p>
-            </div>
-            {effectiveFolderName && (
-              <span className="text-xs font-medium text-[#0F401D]">
-                Drive Destination: {effectiveFolderName}
-              </span>
-            )}
+          <div className="border-b border-[#ECEAE2] pb-3">
+            <h2 className="font-editorial text-lg font-semibold text-[#141D17]">
+              Create Team or Personal Content
+            </h2>
+            <p className="text-xs text-[#5B665F]">
+              Store content details, assignments, brief notes, and an optional external document link in Firestore.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -710,12 +504,13 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div className="md:col-span-2">
               <label className="block text-xs font-medium text-[#141D17]">
-                Description / Brief
+                Description / Caption Brief
               </label>
               <textarea
-                rows={2}
+                rows={3}
                 value={newBrief}
                 onChange={(e) => setNewBrief(e.target.value)}
+                placeholder="Write the content brief, key message, or draft caption notes..."
                 className="mt-1 w-full rounded-md border border-[#D5D4CB] px-3 py-2 text-sm text-[#141D17]"
               />
             </div>
@@ -756,13 +551,13 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-[#141D17]">
-              Initial Written Caption (Optional — creates Google Doc immediately)
+              External Document Link (Optional)
             </label>
-            <textarea
-              rows={3}
-              value={newInitialCopy}
-              onChange={(e) => setNewInitialCopy(e.target.value)}
-              placeholder="Write initial Facebook caption to create a Google Doc right away..."
+            <input
+              type="url"
+              value={newDocUrl}
+              onChange={(e) => setNewDocUrl(e.target.value)}
+              placeholder="https://docs.google.com/document/d/..."
               className="mt-1 w-full rounded-md border border-[#D5D4CB] px-3 py-2 text-sm text-[#141D17]"
             />
           </div>
@@ -785,11 +580,7 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
               ) : (
                 <FilePlus2 className="h-3.5 w-3.5" />
               )}
-              <span>
-                {newInitialCopy.trim()
-                  ? 'Save & Create Google Doc'
-                  : 'Save Content Entry'}
-              </span>
+              <span>Save Content Entry</span>
             </button>
           </div>
         </form>
@@ -919,8 +710,9 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
                   </div>
 
                   <p className="mt-1 text-xs text-[#5B665F]">
-                    Creator: <strong className="text-[#141D17]">{entry.ownerName}</strong> ·{' '}
-                    {entry.category}
+                    Creator:{' '}
+                    <strong className="text-[#141D17]">{entry.ownerName}</strong>{' '}
+                    · {entry.category}
                   </p>
                   <p className="mt-0.5 text-[11px] text-[#5B665F]">
                     Assigned:{' '}
@@ -938,12 +730,14 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
                           : 'text-[#5B665F]'
                       }
                     >
-                      {entry.googleDocUrl ? 'Google Doc Linked' : 'No Google Doc'}
+                      {entry.googleDocUrl ? 'Document Linked' : 'No External Doc'}
                     </span>
                     <span className="text-[#C4C2B7]">|</span>
                     <span className="font-mono tabular-nums text-[#424E46]">
                       {entry.driveAssets.length}{' '}
-                      {entry.driveAssets.length === 1 ? 'Drive File' : 'Drive Files'}
+                      {entry.driveAssets.length === 1
+                        ? 'Attachment'
+                        : 'Attachments'}
                     </span>
                   </div>
                 </button>
@@ -961,7 +755,7 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
                 Select a content entry
               </p>
               <p className="mt-1 max-w-sm text-xs text-[#5B665F]">
-                Inspect creator details, assign team members, edit the linked Google Doc, upload Drive graphics, or archive completed entries.
+                Inspect creator details, assign team members, attach external document links, or archive completed entries.
               </p>
             </div>
           ) : (
@@ -1071,10 +865,10 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-[#141D17]">
-                    Brief / Notes
+                    Brief / Caption Notes
                   </label>
                   <textarea
-                    rows={2}
+                    rows={3}
                     value={editBrief}
                     onChange={(e) => setEditBrief(e.target.value)}
                     className="mt-1 w-full rounded-md border border-[#D5D4CB] px-3 py-2 text-xs text-[#141D17]"
@@ -1115,271 +909,176 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
                 </button>
               </form>
 
-              {/* Google Docs Section */}
+              {/* Linked Document Reference */}
               <section className="space-y-3 border-b border-[#ECEAE2] pb-6">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-editorial text-base font-semibold text-[#141D17]">
-                      Written Copy (Google Docs)
-                    </h3>
-                    <p className="text-xs text-[#5B665F]">
-                      Written captions live in Google Docs; Firestore holds only the document link and metadata.
-                    </p>
-                  </div>
-                  {!workspaceConnected && (
-                    <GoogleSignInButton
-                      onClick={() => void onConnectWorkspace()}
-                      disabled={workspaceConnecting}
-                      label={
-                        workspaceConnecting
-                          ? 'Connecting...'
-                          : 'Authorize Google Docs'
-                      }
-                    />
-                  )}
+                <div>
+                  <h3 className="font-editorial text-base font-semibold text-[#141D17]">
+                    Document Reference Link
+                  </h3>
+                  <p className="text-xs text-[#5B665F]">
+                    Attach or update a shared Google Docs draft URL for team reference.
+                  </p>
                 </div>
 
-                {selectedContent.googleDocUrl ? (
-                  <div className="space-y-3 rounded-md border border-[#C7DEC9] bg-[#F2F7F3] p-4">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <FileText className="h-5 w-5 shrink-0 text-[#0F401D]" />
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold text-[#141D17]">
-                            {selectedContent.googleDocTitle ||
-                              selectedContent.title}
-                          </p>
-                          <p className="truncate font-mono text-[11px] text-[#5B665F]">
-                            {selectedContent.googleDocId}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {toSafeHttpsUrl(selectedContent.googleDocUrl) && (
-                          <a
-                            href={toSafeHttpsUrl(selectedContent.googleDocUrl)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#0F401D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0A2E14]"
-                          >
-                            <span>Open in Google Docs</span>
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy('doc', selectedContent.googleDocUrl)
-                          }
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#D5D4CB] bg-white px-3 py-1.5 text-xs font-medium text-[#141D17]"
-                        >
-                          {copiedKey === 'doc' ? (
-                            <Check className="h-3.5 w-3.5 text-[#0F401D]" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {copiedKey === 'doc' ? 'Copied' : 'Copy Link'}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => void handleOpenDocEditor()}
-                          disabled={loadingDocEditor}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#0F401D] bg-white px-3 py-1.5 text-xs font-medium text-[#0F401D]"
-                        >
-                          {loadingDocEditor ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Edit3 className="h-3.5 w-3.5" />
-                          )}
-                          <span>Edit Document</span>
-                        </button>
+                {selectedContent.googleDocUrl && (
+                  <div className="flex flex-col gap-3 rounded-md border border-[#C7DEC9] bg-[#F2F7F3] p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <FileText className="h-5 w-5 shrink-0 text-[#0F401D]" />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-[#141D17]">
+                          {selectedContent.googleDocTitle ||
+                            selectedContent.title}
+                        </p>
+                        <p className="truncate font-mono text-[11px] text-[#5B665F]">
+                          {selectedContent.googleDocUrl}
+                        </p>
                       </div>
                     </div>
 
-                    {isEditingDoc && (
-                      <div className="space-y-3 rounded-md border border-[#D5D4CB] bg-white p-4">
-                        <textarea
-                          rows={7}
-                          value={editedDocText}
-                          onChange={(e) => setEditedDocText(e.target.value)}
-                          className="w-full rounded-md border border-[#D5D4CB] px-3 py-2 text-sm text-[#141D17]"
-                        />
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setIsEditingDoc(false)}
-                            className="rounded-md border border-[#D5D4CB] px-3 py-1.5 text-xs font-medium"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDocSaveOpen(true)}
-                            className="rounded-md bg-[#0F401D] px-4 py-1.5 text-xs font-medium text-white"
-                          >
-                            Save to Google Doc
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-3 rounded-md border border-[#E4E2D8] bg-[#FAF9F5] p-4">
-                    <textarea
-                      rows={4}
-                      value={draftDocText}
-                      onChange={(e) => setDraftDocText(e.target.value)}
-                      placeholder="Write caption copy here before creating the linked Google Doc..."
-                      className="w-full rounded-md border border-[#D5D4CB] bg-white px-3 py-2 text-sm text-[#141D17]"
-                    />
-                    <div className="flex justify-end">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {toSafeHttpsUrl(selectedContent.googleDocUrl) && (
+                        <a
+                          href={toSafeHttpsUrl(selectedContent.googleDocUrl)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#0F401D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0A2E14]"
+                        >
+                          <span>Open Document</span>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+
                       <button
                         type="button"
-                        disabled={creatingDoc}
-                        onClick={() => void handleCreateGoogleDoc()}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-[#0F401D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0A2E14] disabled:opacity-60"
+                        onClick={() =>
+                          void handleCopy('doc', selectedContent.googleDocUrl)
+                        }
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#D5D4CB] bg-white px-3 py-1.5 text-xs font-medium text-[#141D17]"
                       >
-                        {creatingDoc ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        {copiedKey === 'doc' ? (
+                          <Check className="h-3.5 w-3.5 text-[#0F401D]" />
                         ) : (
-                          <FilePlus2 className="h-3.5 w-3.5" />
+                          <Copy className="h-3.5 w-3.5" />
                         )}
-                        <span>Create Google Doc</span>
+                        <span>
+                          {copiedKey === 'doc' ? 'Copied' : 'Copy Link'}
+                        </span>
                       </button>
                     </div>
                   </div>
                 )}
+
+                <form
+                  onSubmit={handleSaveDocumentLink}
+                  className="space-y-3 rounded-md border border-[#E4E2D8] bg-[#FAF9F5] p-4"
+                >
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#141D17]">
+                        Document Label (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={docTitleInput}
+                        onChange={(e) => setDocTitleInput(e.target.value)}
+                        placeholder={selectedContent.title}
+                        className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-white px-3 py-2 text-xs text-[#141D17]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#141D17]">
+                        Google Docs URL
+                      </label>
+                      <input
+                        type="url"
+                        value={docUrlInput}
+                        onChange={(e) => setDocUrlInput(e.target.value)}
+                        placeholder="https://docs.google.com/document/d/..."
+                        className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-white px-3 py-2 text-xs text-[#141D17]"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingDocLink}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#0F401D] bg-white px-3.5 py-1.5 text-xs font-medium text-[#0F401D] hover:bg-[#E6ECE5] disabled:opacity-60"
+                    >
+                      {savingDocLink ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Link2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>Save Document Link</span>
+                    </button>
+                  </div>
+                </form>
               </section>
 
-              {/* Google Drive Assets Section */}
-              <section className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-editorial text-base font-semibold text-[#141D17]">
-                      Visual Assets (Google Drive)
-                    </h3>
-                    <p className="text-xs text-[#5B665F]">
-                      JPG, JPEG, PNG, and WEBP uploads stored in Google Drive.
-                    </p>
-                  </div>
-                  {(effectiveFolderId || selectedContent.driveFolderId) && (
-                    <a
-                      href={`https://drive.google.com/drive/folders/${
-                        effectiveFolderId || selectedContent.driveFolderId
-                      }`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#0F401D] hover:underline"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                      <span>Open Folder</span>
-                    </a>
-                  )}
-                </div>
-
-                <div className="flex flex-col gap-3 rounded-md border border-dashed border-[#D5D4CB] bg-[#FAF9F5] p-4 sm:flex-row sm:items-center sm:justify-between">
-                  <input
-                    type="file"
-                    accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                    onChange={(e) =>
-                      setSelectedImageFile(e.target.files?.[0] || null)
-                    }
-                    className="block w-full text-xs text-[#424E46] file:mr-3 file:rounded-md file:border file:border-[#E4E2D8] file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium"
-                  />
-                  <button
-                    type="button"
-                    disabled={!selectedImageFile || uploadingImage}
-                    onClick={() => void handleUploadDriveImage()}
-                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-md bg-[#6B1422] px-4 py-2 text-xs font-medium text-white hover:bg-[#520F1A] disabled:opacity-50"
-                  >
-                    {uploadingImage ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Upload className="h-3.5 w-3.5" />
-                    )}
-                    <span>Upload to Drive</span>
-                  </button>
+              {/* Attached Visual Assets */}
+              <section className="space-y-3">
+                <div>
+                  <h3 className="font-editorial text-base font-semibold text-[#141D17]">
+                    Attached Visual References ({selectedContent.driveAssets.length})
+                  </h3>
+                  <p className="text-xs text-[#5B665F]">
+                    External asset links saved on this content record.
+                  </p>
                 </div>
 
                 {selectedContent.driveAssets.length === 0 ? (
                   <p className="rounded-md border border-[#ECEAE2] bg-[#FAF9F5] px-4 py-4 text-center text-xs text-[#5B665F]">
-                    No Google Drive visual assets attached yet.
+                    No visual asset links attached to this content entry.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {selectedContent.driveAssets.map((asset) => {
-                      const blobUrl = previewUrls[asset.fileId];
-                      const isLoading = loadingPreviewIds[asset.fileId];
                       const safeUrl = toSafeHttpsUrl(asset.url);
                       return (
                         <div
                           key={asset.fileId}
-                          className="overflow-hidden rounded-lg border border-[#E4E2D8] bg-white"
+                          className="space-y-2 rounded-lg border border-[#E4E2D8] bg-[#FAF9F5] p-3"
                         >
-                          <div className="flex h-36 items-center justify-center bg-[#F3F2EC]">
-                            {blobUrl ? (
-                              <img
-                                src={blobUrl}
-                                alt={asset.name}
-                                className="h-full w-full object-cover"
-                              />
-                            ) : isLoading ? (
-                              <Loader2 className="h-5 w-5 animate-spin text-[#0F401D]" />
-                            ) : (
-                              <div className="flex flex-col items-center text-xs text-[#5B665F]">
-                                <ImageIcon className="h-6 w-6 text-[#9B9E9F]" />
-                                <span className="mt-1">
-                                  {workspaceConnected
-                                    ? 'Preview unavailable'
-                                    : 'Connect Drive for preview'}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                          <div className="space-y-2 p-3">
+                          <div className="flex items-center gap-2">
+                            <ImageIcon className="h-4 w-4 shrink-0 text-[#5B665F]" />
                             <p className="truncate text-xs font-semibold text-[#141D17]">
                               {asset.name}
                             </p>
-                            <div className="flex flex-wrap items-center gap-2">
-                              {blobUrl && (
-                                <button
-                                  type="button"
-                                  onClick={() => setLightboxAsset(asset)}
-                                  className="inline-flex items-center gap-1 rounded border border-[#D5D4CB] px-2 py-1 text-[11px]"
-                                >
-                                  <Eye className="h-3 w-3" />
-                                  <span>Preview</span>
-                                </button>
-                              )}
-                              {safeUrl && (
-                                <a
-                                  href={safeUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 rounded border border-[#D5D4CB] px-2 py-1 text-[11px] text-[#0F401D]"
-                                >
-                                  <ExternalLink className="h-3 w-3" />
-                                  <span>Drive</span>
-                                </a>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleCopy(asset.fileId, asset.url)
-                                }
-                                className="inline-flex items-center gap-1 rounded border border-[#D5D4CB] px-2 py-1 text-[11px]"
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {safeUrl && (
+                              <a
+                                href={safeUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 rounded border border-[#D5D4CB] bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F401D]"
                               >
-                                <Copy className="h-3 w-3" />
-                                <span>
-                                  {copiedKey === asset.fileId ? 'Copied' : 'Copy'}
-                                </span>
-                              </button>
-                            </div>
+                                <ExternalLink className="h-3 w-3" />
+                                <span>Open</span>
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopy(asset.fileId, asset.url)
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-[#D5D4CB] bg-white px-2.5 py-1 text-[11px]"
+                            >
+                              <Copy className="h-3 w-3" />
+                              <span>
+                                {copiedKey === asset.fileId ? 'Copied' : 'Copy'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleRemoveAssetReference(asset.fileId)
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-[#E6C4C8] bg-white px-2.5 py-1 text-[11px] text-[#6B1422]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Remove</span>
+                            </button>
                           </div>
                         </div>
                       );
@@ -1392,49 +1091,10 @@ export const HeadContentModule: React.FC<HeadContentModuleProps> = ({
         </div>
       </div>
 
-      {/* Lightbox */}
-      {lightboxAsset && previewUrls[lightboxAsset.fileId] && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="relative max-h-[90vh] max-w-4xl overflow-hidden rounded-lg bg-white p-3">
-            <div className="mb-2 flex items-center justify-between gap-4 px-1">
-              <p className="truncate text-xs font-semibold text-[#141D17]">
-                {lightboxAsset.name}
-              </p>
-              <button
-                type="button"
-                onClick={() => setLightboxAsset(null)}
-                className="rounded p-1 hover:bg-[#F3F2EC]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <img
-              src={previewUrls[lightboxAsset.fileId]}
-              alt={lightboxAsset.name}
-              className="max-h-[75vh] w-auto rounded object-contain"
-            />
-          </div>
-        </div>
-      )}
-
-      <ConfirmDialog
-        open={confirmDocSaveOpen}
-        title="Update Google Doc?"
-        description="This saves your edited written copy directly into the linked Google Doc."
-        confirmLabel="Save to Google Doc"
-        busy={savingDocEdit}
-        onConfirm={() => void handleConfirmSaveDoc()}
-        onCancel={() => setConfirmDocSaveOpen(false)}
-      />
-
       <ConfirmDialog
         open={confirmArchiveOpen}
         title="Archive this content entry?"
-        description={`Move "${selectedContent?.title || ''}" to Content Archive? Linked Google Docs and Google Drive files will NOT be deleted.`}
+        description={`Move "${selectedContent?.title || ''}" to Content Archive?`}
         confirmLabel="Archive Content"
         busy={archiving}
         onConfirm={() => void handleConfirmArchive()}

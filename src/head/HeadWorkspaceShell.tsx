@@ -7,21 +7,19 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Crown,
   FileSpreadsheet,
   FileText,
-  FolderOpen,
   LayoutDashboard,
   Lightbulb,
   LogOut,
   Menu,
-  RefreshCw,
   Settings,
   Users,
   X,
 } from 'lucide-react';
 import { CasHubLogo } from '../components/CasHubLogo';
-import { GoogleSignInButton } from '../components/GoogleSignInButton';
-import { UserProfile } from '../services/firebaseClient';
+import { isOwnerProfile, UserProfile } from '../services/firebaseClient';
 
 export type HeadNavSection =
   | 'overview'
@@ -31,9 +29,9 @@ export type HeadNavSection =
   | 'content'
   | 'reviews'
   | 'team'
-  | 'files'
   | 'analytics'
   | 'archive'
+  | 'owner_admin'
   | 'settings';
 
 interface HeadWorkspaceShellProps {
@@ -41,10 +39,6 @@ interface HeadWorkspaceShellProps {
   activeSection: HeadNavSection;
   onSelectSection: (section: HeadNavSection, settingsTab?: 'workspace' | 'account') => void;
   pendingReviewCount: number;
-  workspaceConnected: boolean;
-  workspaceConnecting: boolean;
-  workspaceNotice?: string | null;
-  onConnectWorkspace: () => Promise<void>;
   onSyncToGoogleSheets?: () => void;
   onSignOut: () => Promise<void>;
   children: React.ReactNode;
@@ -54,6 +48,7 @@ const HEAD_NAV_ITEMS: {
   id: HeadNavSection;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  ownerOnly?: boolean;
 }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'calendar', label: 'Content Calendar', icon: CalendarDays },
@@ -62,9 +57,9 @@ const HEAD_NAV_ITEMS: {
   { id: 'content', label: 'Content Management', icon: FileText },
   { id: 'reviews', label: 'Review and Approval', icon: CheckCircle2 },
   { id: 'team', label: 'Team Management', icon: Users },
-  { id: 'files', label: 'Shared Files', icon: FolderOpen },
   { id: 'analytics', label: 'Analytics and Reports', icon: BarChart3 },
   { id: 'archive', label: 'Content Archive', icon: Archive },
+  { id: 'owner_admin', label: 'Owner Governance', icon: Crown, ownerOnly: true },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -76,9 +71,9 @@ const HEAD_SECTION_TITLES: Record<HeadNavSection, string> = {
   content: 'Content Management',
   reviews: 'Review and Approval',
   team: 'Team Management',
-  files: 'Shared Files',
   analytics: 'Analytics and Reports',
   archive: 'Content Archive',
+  owner_admin: 'Owner Governance',
   settings: 'Settings',
 };
 
@@ -87,10 +82,6 @@ export const HeadWorkspaceShell: React.FC<HeadWorkspaceShellProps> = ({
   activeSection,
   onSelectSection,
   pendingReviewCount,
-  workspaceConnected,
-  workspaceConnecting,
-  workspaceNotice,
-  onConnectWorkspace,
   onSyncToGoogleSheets,
   onSignOut,
   children,
@@ -114,16 +105,25 @@ export const HeadWorkspaceShell: React.FC<HeadWorkspaceShellProps> = ({
     setMobileMenuOpen(false);
   };
 
+  const isOwner = isOwnerProfile(profile);
+  const visibleNavItems = HEAD_NAV_ITEMS.filter(
+    (item) => !item.ownerOnly || isOwner
+  );
+
   const renderSidebarBody = (collapsed: boolean) => (
     <div className="flex h-full flex-col justify-between overflow-hidden">
       <div className="overflow-y-auto px-3 py-4">
         {!collapsed && (
-          <p className="mb-2 px-2.5 text-[11px] font-semibold tracking-wide text-[#6B1422]">
-            Team Head Workspace
+          <p
+            className={`mb-2 px-2.5 text-[11px] font-semibold tracking-wide ${
+              isOwner ? 'text-[#6F4D02]' : 'text-[#6B1422]'
+            }`}
+          >
+            {isOwner ? 'Owner / Super Admin' : 'Team Head Workspace'}
           </p>
         )}
         <nav aria-label="Team Head Navigation" className="space-y-1">
-          {HEAD_NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             const showReviewCount =
@@ -333,8 +333,12 @@ export const HeadWorkspaceShell: React.FC<HeadWorkspaceShellProps> = ({
             </button>
 
             <div className="flex min-w-0 items-center gap-2 text-sm">
-              <span className="hidden text-[#6B1422] font-medium sm:inline whitespace-nowrap">
-                Team Head
+              <span
+                className={`hidden font-medium sm:inline whitespace-nowrap ${
+                  isOwner ? 'text-[#6F4D02]' : 'text-[#6B1422]'
+                }`}
+              >
+                {isOwner ? 'Owner' : 'Team Head'}
               </span>
               <span
                 className="hidden text-[#C4C2B7] sm:inline"
@@ -360,50 +364,8 @@ export const HeadWorkspaceShell: React.FC<HeadWorkspaceShellProps> = ({
                 <span>Sync to Google Sheets</span>
               </button>
             )}
-            {workspaceConnected ? (
-              <button
-                type="button"
-                onClick={() => void onConnectWorkspace()}
-                disabled={workspaceConnecting}
-                className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#C7DEC9] bg-[#F2F7F3] px-3 py-1.5 text-xs font-medium text-[#0F401D] hover:bg-[#E6ECE5]"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${
-                    workspaceConnecting ? 'animate-spin' : ''
-                  }`}
-                />
-                <span className="hidden sm:inline">Docs &amp; Drive Ready</span>
-                <span className="sm:hidden">Drive Ready</span>
-              </button>
-            ) : (
-              <GoogleSignInButton
-                onClick={() => void onConnectWorkspace()}
-                disabled={workspaceConnecting}
-                label={
-                  workspaceConnecting
-                    ? 'Connecting...'
-                    : 'Connect Docs & Drive'
-                }
-              />
-            )}
           </div>
         </header>
-
-        {workspaceNotice && (
-          <div className="border-b border-[#E6C4C8] bg-[#FDF4F4] px-4 py-2.5 text-xs text-[#6B1422] lg:px-8">
-            <div className="mx-auto flex max-w-[1320px] flex-wrap items-center justify-between gap-2">
-              <span>{workspaceNotice}</span>
-              <button
-                type="button"
-                onClick={() => void onConnectWorkspace()}
-                disabled={workspaceConnecting}
-                className="font-semibold underline underline-offset-2 hover:text-[#520F1A]"
-              >
-                Reconnect Google Account
-              </button>
-            </div>
-          </div>
-        )}
 
         <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           {children}

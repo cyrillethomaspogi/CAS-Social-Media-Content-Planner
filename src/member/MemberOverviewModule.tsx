@@ -174,7 +174,7 @@ export const MemberOverviewModule: React.FC<MemberOverviewModuleProps> = ({
             {contents.length}
           </p>
           <p className="mt-2 text-xs text-[#424E46]">
-            {contents.filter((c) => Boolean(c.googleDocUrl)).length} linked in Google Docs
+            {contents.filter((c) => Boolean(c.googleDocUrl)).length} with document links
           </p>
         </button>
 
@@ -340,7 +340,7 @@ export const MemberOverviewModule: React.FC<MemberOverviewModuleProps> = ({
                 Recent Content
               </h2>
               <p className="text-xs text-[#5B665F]">
-                Content records linked to Google Docs and Google Drive
+                Your latest content materials and editorial progress
               </p>
             </div>
             <button
@@ -405,7 +405,7 @@ export const MemberOverviewModule: React.FC<MemberOverviewModuleProps> = ({
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 font-medium text-[#6B1422] hover:underline whitespace-nowrap"
                       >
-                        <span>Drive ({entry.driveAssets.length})</span>
+                        <span>Assets ({entry.driveAssets.length})</span>
                         <ExternalLink className="h-3 w-3" />
                       </a>
                     )}

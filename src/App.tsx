@@ -5,21 +5,25 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { CasHubLogo } from './components/CasHubLogo';
 import { TeamHeadDashboard } from './head/TeamHeadDashboard';
 import { LandingPage } from './pages/LandingPage';
+import { LegalPages } from './pages/LegalPages';
 import { RolePortalPage } from './pages/RolePortalPage';
 import {
   auth,
   getUserProfile,
+  isOwnerProfile,
   signOutAccount,
   UserProfile,
 } from './services/firebaseClient';
 import { TeamMemberDashboard } from './member/TeamMemberDashboard';
 
-type AppRoute = '/' | '/teammember' | '/teamhead';
+type AppRoute = '/' | '/teammember' | '/teamhead' | '/privacy' | '/terms';
 
 function normalizeRoute(pathname: string): AppRoute {
   const lower = pathname.toLowerCase().replace(/\/+$/, '') || '/';
   if (lower === '/teammember') return '/teammember';
   if (lower === '/teamhead') return '/teamhead';
+  if (lower === '/privacy' || lower === '/privacy-policy') return '/privacy';
+  if (lower === '/terms' || lower === '/terms-of-service') return '/terms';
   return '/';
 }
 
@@ -101,12 +105,18 @@ const RootController: React.FC = () => {
     navigate('/');
   }, [navigate]);
 
-  // Public landing page never displays private dashboards or internal team content
+  // Public landing, privacy policy, and terms pages never require auth or show private data
   if (route === '/') {
     return <LandingPage onNavigate={navigate} />;
   }
+  if (route === '/privacy') {
+    return <LegalPages kind="privacy" onNavigate={navigate} />;
+  }
+  if (route === '/terms') {
+    return <LegalPages kind="terms" onNavigate={navigate} />;
+  }
 
-  // Wait for Firebase Auth + server session verification before rendering portal or dashboard
+  // Wait for Firebase Auth + profile verification before rendering portal or dashboard
   if (!authReady) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF9F5] px-4 text-[#141D17]">
@@ -120,10 +130,12 @@ const RootController: React.FC = () => {
   }
 
   const expectedRole = route === '/teamhead' ? 'team_head' : 'team_member';
+  const isSuspended = verifiedProfile?.accountStatus === 'Suspended';
   const hasAuthorizedDashboardAccess =
     Boolean(firebaseUser) &&
     Boolean(verifiedProfile) &&
-    verifiedProfile?.role === expectedRole;
+    !isSuspended &&
+    (verifiedProfile?.role === expectedRole || isOwnerProfile(verifiedProfile));
 
   if (!hasAuthorizedDashboardAccess || !verifiedProfile) {
     return (
@@ -131,7 +143,11 @@ const RootController: React.FC = () => {
         portalKind={expectedRole}
         firebaseUser={firebaseUser}
         verifiedProfile={verifiedProfile}
-        initialRestrictedMessage={restrictedMessage}
+        initialRestrictedMessage={
+          isSuspended
+            ? 'Your CAS Content Hub account has been suspended. Please contact the Owner or a Team Head administrator.'
+            : restrictedMessage
+        }
         onBackHome={() => navigate('/')}
         onNavigatePortal={navigate}
         onAuthenticated={handleAuthenticated}

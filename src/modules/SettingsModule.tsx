@@ -1,26 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
-  CheckCircle2,
-  ExternalLink,
-  FileSpreadsheet,
   Lock,
-  LogOut,
-  Plus,
-  RefreshCw,
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
 import { useWorkspace } from '../store/useWorkspaceStore';
-import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CasHubLogo } from '../components/CasHubLogo';
-import {
-  createCasSpreadsheet,
-  extractSpreadsheetIdFromInput,
-  getSpreadsheetMetadata,
-  readSheetPreview,
-  syncWorkspaceToSheets,
-} from '../services/googleSheets';
 import {
   fetchTeamHeadRegistrationStatus,
   setTeamHeadRegistrationOpen,
@@ -32,20 +18,10 @@ export const SettingsModule: React.FC = () => {
     authenticatedProfile,
     settings,
     categories,
-    activities,
-    tasks,
-    contents,
-    members,
     updateSettings,
     addCategory,
     toggleCategoryActive,
     resetDemoData,
-    googleUser,
-    sheetsConnected,
-    sheetsAuthLoading,
-    connectGoogleSheets,
-    disconnectGoogleSheets,
-    getAccessToken,
   } = useWorkspace();
 
   const isTeamHead = currentRole === 'Team Head';
@@ -105,162 +81,11 @@ export const SettingsModule: React.FC = () => {
     }
   };
 
-  const [sheetInput, setSheetInput] = useState(
-    settings.linkedSpreadsheetId || ''
-  );
-  const [newSheetTitle, setNewSheetTitle] = useState(
-    'CAS Content Hub — Team Records'
-  );
-  const [sheetBusy, setSheetBusy] = useState(false);
-  const [sheetError, setSheetError] = useState<string | null>(null);
-  const [sheetSuccess, setSheetSuccess] = useState<string | null>(null);
-  const [availableTabs, setAvailableTabs] = useState<string[]>([]);
-  const [selectedPreviewTab, setSelectedPreviewTab] = useState<string>('');
-  const [previewRows, setPreviewRows] = useState<string[][]>([]);
-
-  const [confirmSyncOpen, setConfirmSyncOpen] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const [newCatName, setNewCatName] = useState('');
   const [newCatDesc, setNewCatDesc] = useState('');
   const [newCatColor, setNewCatColor] = useState('#0F401D');
-
-  const ensureToken = async (): Promise<string> => {
-    const existing = getAccessToken();
-    if (existing) return existing;
-    const fresh = await connectGoogleSheets();
-    if (!fresh) {
-      throw new Error('Please sign in with Google to authorize Google Sheets access.');
-    }
-    return fresh;
-  };
-
-  const handleGoogleSignIn = async () => {
-    setSheetError(null);
-    setSheetSuccess(null);
-    try {
-      await connectGoogleSheets();
-      setSheetSuccess('Connected to Google Sheets.');
-    } catch (err: unknown) {
-      setSheetError(
-        err instanceof Error ? err.message : 'Google sign-in could not be completed.'
-      );
-    }
-  };
-
-  const handleCreateSpreadsheet = async () => {
-    setSheetError(null);
-    setSheetSuccess(null);
-    setSheetBusy(true);
-    try {
-      const token = await ensureToken();
-      const meta = await createCasSpreadsheet(
-        token,
-        newSheetTitle.trim() || 'CAS Content Hub — Team Records'
-      );
-      setSheetInput(meta.spreadsheetId);
-      setAvailableTabs(meta.sheetTitles);
-      setSelectedPreviewTab(meta.sheetTitles[0] || '');
-      updateSettings({
-        linkedSpreadsheetId: meta.spreadsheetId,
-        linkedSpreadsheetTitle: meta.title,
-      });
-      setSheetSuccess(
-        `Created "${meta.title}". Click "Sync Workspace to Sheet" to write current records.`
-      );
-    } catch (err: unknown) {
-      setSheetError(
-        err instanceof Error ? err.message : 'Failed to create Google Spreadsheet.'
-      );
-    } finally {
-      setSheetBusy(false);
-    }
-  };
-
-  const handleConnectExistingSheet = async () => {
-    const id = extractSpreadsheetIdFromInput(sheetInput);
-    if (!id) {
-      setSheetError('Enter a valid Google Spreadsheet ID or URL.');
-      return;
-    }
-    setSheetError(null);
-    setSheetSuccess(null);
-    setSheetBusy(true);
-    try {
-      const token = await ensureToken();
-      const meta = await getSpreadsheetMetadata(token, id);
-      setSheetInput(meta.spreadsheetId);
-      setAvailableTabs(meta.sheetTitles);
-      setSelectedPreviewTab(meta.sheetTitles[0] || '');
-      updateSettings({
-        linkedSpreadsheetId: meta.spreadsheetId,
-        linkedSpreadsheetTitle: meta.title,
-      });
-      setSheetSuccess(`Linked spreadsheet "${meta.title}" (${meta.sheetTitles.length} tabs).`);
-    } catch (err: unknown) {
-      setSheetError(
-        err instanceof Error ? err.message : 'Unable to access that spreadsheet.'
-      );
-    } finally {
-      setSheetBusy(false);
-    }
-  };
-
-  const handlePreviewTab = async (tabName: string) => {
-    if (!settings.linkedSpreadsheetId || !tabName) return;
-    setSheetError(null);
-    setSheetBusy(true);
-    try {
-      const token = await ensureToken();
-      const rows = await readSheetPreview(
-        token,
-        settings.linkedSpreadsheetId,
-        tabName
-      );
-      setSelectedPreviewTab(tabName);
-      setPreviewRows(rows);
-    } catch (err: unknown) {
-      setSheetError(
-        err instanceof Error ? err.message : 'Could not read sheet tab.'
-      );
-    } finally {
-      setSheetBusy(false);
-    }
-  };
-
-  const executeConfirmedSync = async () => {
-    if (!settings.linkedSpreadsheetId) return;
-    setSheetError(null);
-    setSheetSuccess(null);
-    setSheetBusy(true);
-    try {
-      const token = await ensureToken();
-      const result = await syncWorkspaceToSheets(
-        token,
-        settings.linkedSpreadsheetId,
-        { activities, tasks, contents, members }
-      );
-      updateSettings({ lastSheetSyncAt: result.syncedAt });
-      setAvailableTabs([
-        'Content Calendar',
-        'Task Assignments',
-        'Content Materials',
-        'Published Archive',
-      ]);
-      setSheetSuccess(
-        `Synchronized ${result.updatedCells} cells to "${result.title}".`
-      );
-      setConfirmSyncOpen(false);
-      await handlePreviewTab('Content Calendar');
-    } catch (err: unknown) {
-      setSheetError(
-        err instanceof Error ? err.message : 'Synchronization failed.'
-      );
-      setConfirmSyncOpen(false);
-    } finally {
-      setSheetBusy(false);
-    }
-  };
 
   const handleAddCategory = (e: React.FormEvent) => {
     e.preventDefault();
@@ -283,226 +108,14 @@ export const SettingsModule: React.FC = () => {
           <CasHubLogo size={76} className="shrink-0" />
           <div>
             <h1 className="font-editorial text-2xl font-semibold text-[#141D17] sm:text-3xl">
-              Settings &amp; Integrations
+              Settings &amp; Preferences
             </h1>
             <p className="mt-1 text-sm text-[#424E46]">
-              College of Arts and Sciences · City College of Cagayan de Oro — Google Sheets sync, content categories, and preferences.
+              College of Arts and Sciences · City College of Cagayan de Oro — Content categories, registration controls, and preferences.
             </p>
           </div>
         </div>
       </div>
-
-      {/* Google Sheets Integration Panel */}
-      <section className="rounded-lg border border-[#E4E2D8] bg-white p-6 space-y-6">
-        <div className="flex flex-col gap-4 border-b border-[#ECEAE2] pb-5 md:flex-row md:items-center md:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <FileSpreadsheet className="h-5 w-5 text-[#0F401D]" />
-              <h2 className="font-editorial text-xl font-semibold text-[#141D17]">
-                Google Sheets Integration
-              </h2>
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-[#424E46]">
-              Connect a Google account to synchronize calendar activities, tasks, content records, and published Facebook reports directly with Google Sheets.
-            </p>
-          </div>
-
-          <div className="shrink-0">
-            {sheetsConnected && googleUser ? (
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="text-right text-xs">
-                  <p className="font-semibold text-[#141D17]">
-                    {googleUser.displayName || 'Connected Account'}
-                  </p>
-                  <p className="text-[#5B665F]">{googleUser.email}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={disconnectGoogleSheets}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-[#D5D4CB] bg-white px-3 py-1.5 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC]"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>Disconnect</span>
-                </button>
-              </div>
-            ) : (
-              <GoogleSignInButton
-                onClick={handleGoogleSignIn}
-                disabled={sheetsAuthLoading}
-                label={sheetsAuthLoading ? 'Signing in...' : 'Sign in with Google'}
-              />
-            )}
-          </div>
-        </div>
-
-        {sheetError && (
-          <div className="rounded-md border border-[#E6C4C8] bg-[#FDF4F4] px-4 py-3 text-xs text-[#6B1422]">
-            {sheetError}
-          </div>
-        )}
-
-        {sheetSuccess && (
-          <div className="flex items-center gap-2 rounded-md border border-[#C7DEC9] bg-[#F2F7F3] px-4 py-3 text-xs text-[#0F401D]">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{sheetSuccess}</span>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          {/* Option A: Create New Spreadsheet */}
-          <div className="rounded-md border border-[#E4E2D8] bg-[#FAF9F5] p-4 space-y-3">
-            <h3 className="text-xs font-semibold text-[#141D17]">
-              Create New CAS Content Hub Spreadsheet
-            </h3>
-            <p className="text-xs text-[#5B665F]">
-              Automatically creates tabs for Content Calendar, Task Assignments, Content Materials, and Published Archive.
-            </p>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <input
-                type="text"
-                value={newSheetTitle}
-                onChange={(e) => setNewSheetTitle(e.target.value)}
-                className="flex-1 rounded-md border border-[#D5D4CB] bg-white px-3 py-2 text-xs text-[#141D17]"
-                placeholder="Spreadsheet title"
-              />
-              <button
-                type="button"
-                disabled={sheetBusy}
-                onClick={handleCreateSpreadsheet}
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-md bg-[#0F401D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0A2E14] disabled:opacity-60 whitespace-nowrap"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Create Sheet</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Option B: Link Existing Spreadsheet */}
-          <div className="rounded-md border border-[#E4E2D8] bg-[#FAF9F5] p-4 space-y-3">
-            <h3 className="text-xs font-semibold text-[#141D17]">
-              Link Existing Google Spreadsheet
-            </h3>
-            <p className="text-xs text-[#5B665F]">
-              Paste a Google Sheets URL or Spreadsheet ID to inspect tabs and synchronize records.
-            </p>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <input
-                type="text"
-                value={sheetInput}
-                onChange={(e) => setSheetInput(e.target.value)}
-                placeholder="https://docs.google.com/spreadsheets/d/..."
-                className="flex-1 rounded-md border border-[#D5D4CB] bg-white px-3 py-2 text-xs text-[#141D17]"
-              />
-              <button
-                type="button"
-                disabled={sheetBusy}
-                onClick={handleConnectExistingSheet}
-                className="inline-flex min-h-[38px] items-center justify-center rounded-md border border-[#D5D4CB] bg-white px-4 py-2 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC] disabled:opacity-60 whitespace-nowrap"
-              >
-                Link Sheet
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Linked Sheet Controls */}
-        {settings.linkedSpreadsheetId && (
-          <div className="rounded-md border border-[#E4E2D8] bg-white p-4 space-y-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <p className="text-xs font-semibold text-[#141D17]">
-                  Linked Spreadsheet:{' '}
-                  <span className="text-[#0F401D]">
-                    {settings.linkedSpreadsheetTitle ||
-                      settings.linkedSpreadsheetId}
-                  </span>
-                </p>
-                <p className="mt-0.5 font-mono text-[11px] text-[#5B665F]">
-                  ID: {settings.linkedSpreadsheetId}
-                  {settings.lastSheetSyncAt
-                    ? ` · Last synced ${new Date(
-                        settings.lastSheetSyncAt
-                      ).toLocaleString()}`
-                    : ''}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={`https://docs.google.com/spreadsheets/d/${settings.linkedSpreadsheetId}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#D5D4CB] px-3 py-1.5 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC]"
-                >
-                  <span>Open in Sheets</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-                <button
-                  type="button"
-                  disabled={sheetBusy}
-                  onClick={() => setConfirmSyncOpen(true)}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-[#0F401D] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#0A2E14] disabled:opacity-60 whitespace-nowrap"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>Sync Workspace to Sheet</span>
-                </button>
-              </div>
-            </div>
-
-            {availableTabs.length > 0 && (
-              <div className="space-y-3 border-t border-[#ECEAE2] pt-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-medium text-[#424E46]">
-                    Read Sheet Tab:
-                  </span>
-                  {availableTabs.map((tabName) => (
-                    <button
-                      key={tabName}
-                      type="button"
-                      onClick={() => handlePreviewTab(tabName)}
-                      className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
-                        selectedPreviewTab === tabName
-                          ? 'border-[#0F401D] bg-[#E6ECE5] text-[#0F401D]'
-                          : 'border-[#E4E2D8] bg-[#FAF9F5] text-[#424E46] hover:bg-[#F3F2EC]'
-                      }`}
-                    >
-                      {tabName}
-                    </button>
-                  ))}
-                </div>
-
-                {previewRows.length > 0 && (
-                  <div className="overflow-x-auto rounded border border-[#E4E2D8]">
-                    <table className="w-full border-collapse text-left text-xs">
-                      <tbody>
-                        {previewRows.map((row, rIdx) => (
-                          <tr
-                            key={rIdx}
-                            className={
-                              rIdx === 0
-                                ? 'border-b border-[#E4E2D8] bg-[#F3F2EC] font-semibold text-[#141D17]'
-                                : 'border-b border-[#ECEAE2] last:border-b-0'
-                            }
-                          >
-                            {row.map((cell, cIdx) => (
-                              <td
-                                key={cIdx}
-                                className="max-w-[220px] truncate px-3 py-2 text-[#424E46]"
-                              >
-                                {cell}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </section>
 
       {/* Workspace Preferences & Content Categories */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -736,28 +349,6 @@ export const SettingsModule: React.FC = () => {
           )}
         </section>
       </div>
-
-      {/* Mandatory Confirmation Dialog Before Overwriting Google Sheets Data */}
-      <ConfirmDialog
-        open={confirmSyncOpen}
-        title="Overwrite Google Sheet tabs with current CAS Content Hub records?"
-        description={`This will update "${
-          settings.linkedSpreadsheetTitle || settings.linkedSpreadsheetId
-        }" with the current workspace data.`}
-        details={[
-          `Content Calendar: ${activities.length} scheduled activities`,
-          `Task Assignments: ${tasks.length} team tasks`,
-          `Content Materials: ${contents.length} content items`,
-          `Published Archive: ${
-            contents.filter((c) => c.stage === 'Published (Manual)').length
-          } archived posts`,
-        ]}
-        confirmLabel="Confirm & Sync Sheets"
-        cancelLabel="Cancel"
-        busy={sheetBusy}
-        onConfirm={executeConfirmedSync}
-        onCancel={() => setConfirmSyncOpen(false)}
-      />
 
       {/* Clear Workspace Data Confirmation */}
       <ConfirmDialog

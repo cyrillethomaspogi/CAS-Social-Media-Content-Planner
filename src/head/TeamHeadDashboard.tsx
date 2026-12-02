@@ -1,14 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, X } from 'lucide-react';
-import { UserProfile } from '../services/firebaseClient';
+import { isOwnerProfile, UserProfile } from '../services/firebaseClient';
 import {
-  authorizeGoogleWorkspace,
-  getWorkspaceAccessToken,
-  subscribeWorkspaceConnection,
-} from '../services/googleAuth';
-import {
-  loadMemberDrivePreference,
-  MemberDrivePreference,
   todayISODate,
 } from '../services/memberFirestore';
 import {
@@ -39,10 +32,10 @@ import { HeadIdeasModule } from './HeadIdeasModule';
 import { HeadOverviewModule } from './HeadOverviewModule';
 import { HeadReviewModule } from './HeadReviewModule';
 import { HeadSettingsModule } from './HeadSettingsModule';
-import { HeadSharedFilesModule } from './HeadSharedFilesModule';
 import { HeadTasksModule } from './HeadTasksModule';
 import { HeadTeamModule } from './HeadTeamModule';
 import { HeadNavSection, HeadWorkspaceShell } from './HeadWorkspaceShell';
+import { OwnerAdminModule } from './OwnerAdminModule';
 
 interface TeamHeadDashboardProps {
   profile: UserProfile;
@@ -71,16 +64,7 @@ export const TeamHeadDashboard: React.FC<TeamHeadDashboardProps> = ({
   const [activityLogs, setActivityLogs] = useState<ActivityLogDoc[]>([]);
   const [workspaceSettings, setWorkspaceSettings] =
     useState<WorkspaceGeneralSettings | null>(null);
-  const [drivePreference, setDrivePreference] =
-    useState<MemberDrivePreference | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
-
-  // Google Workspace (Docs + Drive + Sheets) authorization state
-  const [workspaceConnected, setWorkspaceConnected] = useState(
-    Boolean(getWorkspaceAccessToken())
-  );
-  const [workspaceConnecting, setWorkspaceConnecting] = useState(false);
-  const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
   const [csvExportNotice, setCsvExportNotice] = useState<string | null>(null);
 
   // Cross-module quick action triggers
@@ -95,21 +79,6 @@ export const TeamHeadDashboard: React.FC<TeamHeadDashboardProps> = ({
     useState(false);
 
   useEffect(() => {
-    return subscribeWorkspaceConnection((connected) => {
-      setWorkspaceConnected(connected);
-    });
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-
-    loadMemberDrivePreference(profile.uid)
-      .then((pref) => {
-        if (active) setDrivePreference(pref);
-      })
-      .catch(() => {
-        // Non-blocking initial load
-      });
 
     const unsubUsers = subscribeAllUsers(
       (data) => setUsers(data),
@@ -175,7 +144,6 @@ export const TeamHeadDashboard: React.FC<TeamHeadDashboardProps> = ({
     );
 
     return () => {
-      active = false;
       unsubUsers();
       unsubContents();
       unsubTasks();
@@ -207,28 +175,6 @@ export const TeamHeadDashboard: React.FC<TeamHeadDashboardProps> = ({
     },
     []
   );
-
-  const handleConnectWorkspace = useCallback(async (): Promise<string | null> => {
-    setWorkspaceConnecting(true);
-    setWorkspaceNotice(null);
-    try {
-      const { accessToken } = await authorizeGoogleWorkspace();
-      return accessToken;
-    } catch (err: unknown) {
-      setWorkspaceNotice(
-        err instanceof Error
-          ? err.message
-          : 'Unable to authorize Google Docs and Drive access.'
-      );
-      return null;
-    } finally {
-      setWorkspaceConnecting(false);
-    }
-  }, []);
-
-  const handleWorkspaceAuthExpired = useCallback((msg: string) => {
-    setWorkspaceNotice(msg);
-  }, []);
 
   const handleExportContentPlansCsv = useCallback(() => {
     const { csv, rowCount } = buildContentPlansCsv({
@@ -367,34 +313,16 @@ export const TeamHeadDashboard: React.FC<TeamHeadDashboardProps> = ({
             contents={contents}
             users={users}
             categoryNames={categoryNames}
-            drivePreference={drivePreference}
-            sharedDriveFolderId={workspaceSettings?.sharedDriveFolderId}
-            sharedDriveFolderName={workspaceSettings?.sharedDriveFolderName}
             manualPublishReminder={
               workspaceSettings?.manualPublishReminder ?? true
             }
             initialSelectedContentId={selectedContentIdTrigger}
             initialOpenCreateForm={openCreateContentTrigger}
             onClearInitialTriggers={clearContentTriggers}
-            workspaceConnected={workspaceConnected}
-            workspaceConnecting={workspaceConnecting}
-            getWorkspaceToken={getWorkspaceAccessToken}
-            onConnectWorkspace={handleConnectWorkspace}
-            onWorkspaceAuthExpired={handleWorkspaceAuthExpired}
           />
         );
       case 'reviews':
-        return (
-          <HeadReviewModule
-            profile={profile}
-            contents={contents}
-            workspaceConnected={workspaceConnected}
-            workspaceConnecting={workspaceConnecting}
-            getWorkspaceToken={getWorkspaceAccessToken}
-            onConnectWorkspace={handleConnectWorkspace}
-            onWorkspaceAuthExpired={handleWorkspaceAuthExpired}
-          />
-        );
+        return <HeadReviewModule profile={profile} contents={contents} />;
       case 'team':
         return (
           <HeadTeamModule
@@ -407,28 +335,6 @@ export const TeamHeadDashboard: React.FC<TeamHeadDashboardProps> = ({
               setOpenCreateTaskTrigger(true);
               setActiveSection('tasks');
             }}
-          />
-        );
-      case 'files':
-        return (
-          <HeadSharedFilesModule
-            profile={profile}
-            sharedDriveFolderId={
-              workspaceSettings?.sharedDriveFolderId ||
-              drivePreference?.designatedFolderId
-            }
-            sharedDriveFolderName={
-              workspaceSettings?.sharedDriveFolderName ||
-              drivePreference?.designatedFolderName
-            }
-            workspaceConnected={workspaceConnected}
-            workspaceConnecting={workspaceConnecting}
-            getWorkspaceToken={getWorkspaceAccessToken}
-            onConnectWorkspace={handleConnectWorkspace}
-            onWorkspaceAuthExpired={handleWorkspaceAuthExpired}
-            onOpenSettingsFolderConfig={() =>
-              handleSelectSection('settings', 'workspace')
-            }
           />
         );
       case 'analytics':
@@ -451,6 +357,10 @@ export const TeamHeadDashboard: React.FC<TeamHeadDashboardProps> = ({
             categoryNames={categoryNames}
           />
         );
+      case 'owner_admin':
+        return isOwnerProfile(profile) ? (
+          <OwnerAdminModule profile={profile} />
+        ) : null;
       case 'settings':
         return (
           <HeadSettingsModule
@@ -460,16 +370,7 @@ export const TeamHeadDashboard: React.FC<TeamHeadDashboardProps> = ({
             categories={categories}
             users={users}
             contents={contents}
-            tasks={tasks}
-            activities={activities}
-            drivePreference={drivePreference}
-            workspaceConnected={workspaceConnected}
-            workspaceConnecting={workspaceConnecting}
-            getWorkspaceToken={getWorkspaceAccessToken}
-            onConnectWorkspace={handleConnectWorkspace}
-            onWorkspaceAuthExpired={handleWorkspaceAuthExpired}
             onProfileUpdated={onProfileUpdated}
-            onDrivePreferenceUpdated={setDrivePreference}
           />
         );
       default:
@@ -483,12 +384,6 @@ export const TeamHeadDashboard: React.FC<TeamHeadDashboardProps> = ({
       activeSection={activeSection}
       onSelectSection={handleSelectSection}
       pendingReviewCount={pendingReviewCount}
-      workspaceConnected={workspaceConnected}
-      workspaceConnecting={workspaceConnecting}
-      workspaceNotice={workspaceNotice}
-      onConnectWorkspace={async () => {
-        await handleConnectWorkspace();
-      }}
       onSyncToGoogleSheets={handleExportContentPlansCsv}
       onSignOut={onSignOut}
     >

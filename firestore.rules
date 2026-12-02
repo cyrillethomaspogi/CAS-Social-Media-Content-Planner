@@ -7,8 +7,17 @@ service cloud.firestore {
     }
 
     // 2. Primitive Helpers
-    function isSignedIn() {
+    function isEmailVerified() {
       return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.uid != null
+        && (
+          isEmailVerified()
+          || request.auth.token.firebase.sign_in_provider == 'password'
+        );
     }
 
     function isValidId(id) {
@@ -32,9 +41,34 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
-    function isTeamHead() {
+    function callerUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveAccount() {
       return isRegisteredAccount()
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'team_head';
+        && (!('accountStatus' in callerUserDoc()) || callerUserDoc().accountStatus == 'Active');
+    }
+
+    // Permanent UID-bound Owner / Super Admin check (supports Google or Email/Password)
+    function isOwnerRole() {
+      return isActiveAccount()
+        && callerUserDoc().role == 'owner'
+        && ('isOwner' in callerUserDoc() && callerUserDoc().isOwner == true)
+        && exists(/databases/$(database)/documents/system_config/owner)
+        && get(/databases/$(database)/documents/system_config/owner).data.ownerUid == request.auth.uid;
+    }
+
+    // Verified active Team Head check
+    function isTeamHeadRole() {
+      return isEmailVerified()
+        && isActiveAccount()
+        && callerUserDoc().role == 'team_head';
+    }
+
+    // Staff Admin includes both Owner / Super Admin and active Team Heads
+    function isStaffAdmin() {
+      return isOwnerRole() || isTeamHeadRole();
     }
 
     // 3. Entity Validation Blueprints
@@ -60,8 +94,12 @@ service cloud.firestore {
           'profilePicture',
           'schoolId',
           'role',
+          'authProvider',
           'accountStatus',
           'teamPosition',
+          'isOwner',
+          'isAdmin',
+          'authorizationClaims',
           'createdAt',
           'updatedAt'
         ])
@@ -87,9 +125,13 @@ service cloud.firestore {
         && data.schoolId.size() >= 2 && data.schoolId.size() <= 40
         && data.schoolId.matches('^[a-zA-Z0-9\\-]+$')
         && data.role is string
-        && data.role in ['team_member', 'team_head']
+        && data.role in ['team_member', 'team_head', 'owner']
+        && (!('authProvider' in data) || (data.authProvider is string && data.authProvider in ['password', 'google.com']))
         && (!('accountStatus' in data) || (data.accountStatus is string && data.accountStatus in ['Active', 'Suspended']))
         && (!('teamPosition' in data) || (data.teamPosition is string && data.teamPosition.size() <= 80))
+        && (!('isOwner' in data) || data.isOwner is bool)
+        && (!('isAdmin' in data) || data.isAdmin is bool)
+        && (!('authorizationClaims' in data) || data.authorizationClaims is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -116,11 +158,6 @@ service cloud.firestore {
         && data.updatedByEmail.size() >= 5 && data.updatedByEmail.size() <= 254
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
-    }
-
-    function isTeamHeadRegistrationOpen() {
-      return !exists(/databases/$(database)/documents/platform_settings/registration)
-        || get(/databases/$(database)/documents/platform_settings/registration).data.teamHeadRegistrationOpen == true;
     }
 
     function isValidDrivePreference(data, expectedUid) {
@@ -215,7 +252,7 @@ service cloud.firestore {
         && item.id is string && item.id.size() >= 1 && item.id.size() <= 128
         && item.reviewerUid is string && isValidId(item.reviewerUid)
         && item.reviewerName is string && item.reviewerName.size() >= 1 && item.reviewerName.size() <= 120
-        && item.reviewerRole is string && item.reviewerRole in ['team_head', 'team_member']
+        && item.reviewerRole is string && item.reviewerRole in ['team_head', 'team_member', 'owner']
         && item.decision is string && item.decision in ['Submitted', 'Approved', 'Revision Requested', 'Returned to Creator', 'Published']
         && item.feedback is string && item.feedback.size() <= 1500
         && item.timestamp is string && item.timestamp.size() >= 10 && item.timestamp.size() <= 40;
@@ -548,7 +585,7 @@ service cloud.firestore {
         && data.id is string && data.id == expectedId && isValidId(data.id)
         && data.actorUid is string && data.actorUid == request.auth.uid && isValidId(data.actorUid)
         && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
-        && data.actorRole is string && data.actorRole in ['team_member', 'team_head']
+        && data.actorRole is string && data.actorRole in ['team_member', 'team_head', 'owner']
         && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
         && data.targetType is string && data.targetType in ['content', 'task', 'idea', 'calendar', 'member', 'category', 'settings', 'file']
         && data.targetId is string && data.targetId.size() <= 128
@@ -594,20 +631,36 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // 4. Users Collection (PII isolated to owner or verified Team Head)
+    // 4. Users Collection (PII isolated; RBAC & status fields immutable from client SDK)
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isTeamHead());
-      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isTeamHead());
+      allow get: if isValidId(userId) && (
+        (request.auth != null && request.auth.uid == userId)
+        || isStaffAdmin()
+      );
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isStaffAdmin());
 
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
+        && 'authProvider' in incoming()
         && incoming().email == request.auth.token.email
+        && incoming().role == 'team_member'
+        && (!('isOwner' in incoming()) || incoming().isOwner == false)
+        && (!('isAdmin' in incoming()) || incoming().isAdmin == false)
+        && !('authorizationClaims' in incoming())
+        && (!('accountStatus' in incoming()) || incoming().accountStatus == 'Active')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          incoming().role == 'team_member'
-          || (incoming().role == 'team_head' && isTeamHeadRegistrationOpen())
+          (
+            incoming().authProvider == 'password'
+            && request.auth.token.firebase.sign_in_provider == 'password'
+          )
+          || (
+            incoming().authProvider == 'google.com'
+            && request.auth.token.firebase.sign_in_provider == 'google.com'
+            && isEmailVerified()
+          )
         );
 
       allow update: if isValidId(userId)
@@ -615,11 +668,28 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().email == existing().email
         && incoming().role == existing().role
+        && (
+          (!('isOwner' in existing()) && !('isOwner' in incoming()))
+          || ('isOwner' in existing() && 'isOwner' in incoming() && incoming().isOwner == existing().isOwner)
+        )
+        && (
+          (!('isAdmin' in existing()) && !('isAdmin' in incoming()))
+          || ('isAdmin' in existing() && 'isAdmin' in incoming() && incoming().isAdmin == existing().isAdmin)
+        )
+        && (
+          (!('authorizationClaims' in existing()) && !('authorizationClaims' in incoming()))
+          || ('authorizationClaims' in existing() && 'authorizationClaims' in incoming() && incoming().authorizationClaims == existing().authorizationClaims)
+        )
+        && (
+          !('authProvider' in existing())
+          || ('authProvider' in incoming() && incoming().authProvider == existing().authProvider)
+        )
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           (
             isOwner(userId)
+            && isActiveAccount()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName',
               'program',
@@ -630,12 +700,11 @@ service cloud.firestore {
             ])
           )
           || (
-            isTeamHead()
+            isStaffAdmin()
             && existing().role == 'team_member'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'program',
               'section',
-              'accountStatus',
               'teamPosition',
               'updatedAt'
             ])
@@ -652,82 +721,90 @@ service cloud.firestore {
           && isValidId(prefId)
           && prefId == 'drive'
           && isOwner(userId)
+          && isActiveAccount()
           && isValidDrivePreference(incoming(), userId)
           && incoming().updatedAt == request.time;
         allow delete: if false;
       }
     }
 
-    // 5. Platform Registration Settings (Team Head toggle for adding new Team Head accounts)
+    // 4b. System Governance Config (Server-only writes via Admin SDK; strictly scoped reads)
+    match /system_config/{docId} {
+      allow get: if isValidId(docId) && (
+        (docId == 'team_head_limit' && isStaffAdmin())
+        || (docId == 'owner' && isOwnerRole())
+      );
+      allow list, create, update, delete: if false;
+    }
+
+    // 5. Platform Registration Settings (Admin toggle for adding new Team Head accounts)
     match /platform_settings/{docId} {
       allow get: if isValidId(docId) && docId == 'registration' && isSignedIn();
       allow list: if false;
 
       allow create, update: if isValidId(docId)
         && docId == 'registration'
-        && isTeamHead()
+        && isStaffAdmin()
         && isValidRegistrationSettings(incoming());
 
       allow delete: if false;
     }
 
-    // 6. Workspace Settings (Team Head Administrative Configuration)
+    // 6. Workspace Settings (Administrative Configuration)
     match /workspace_settings/{docId} {
       allow get: if isValidId(docId) && docId == 'general' && isSignedIn();
       allow list: if false;
 
       allow create, update: if isValidId(docId)
         && docId == 'general'
-        && isTeamHead()
+        && isStaffAdmin()
         && isValidWorkspaceSettings(incoming());
 
       allow delete: if false;
     }
 
-    // 7. Content Categories (Managed by Team Head, readable by team)
+    // 7. Content Categories (Managed by Owner/Team Head, readable by active team)
     match /categories/{categoryId} {
-      allow get: if isValidId(categoryId) && isRegisteredAccount();
-      allow list: if isSignedIn() && resource.data.name is string;
+      allow get: if isValidId(categoryId) && isActiveAccount();
+      allow list: if isActiveAccount();
 
       allow create: if isValidId(categoryId)
-        && isTeamHead()
+        && isStaffAdmin()
         && isValidCategory(incoming(), categoryId)
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
       allow update: if isValidId(categoryId)
-        && isTeamHead()
+        && isStaffAdmin()
         && isValidCategory(incoming(), categoryId)
         && incoming().id == existing().id
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
 
-      allow delete: if isValidId(categoryId) && isTeamHead();
+      allow delete: if isValidId(categoryId) && isStaffAdmin();
     }
 
     // 8. Content Ideas Collection (Shared Ideation Board)
     match /ideas/{ideaId} {
-      allow get: if isValidId(ideaId) && isRegisteredAccount();
-      allow list: if isSignedIn()
-        && resource.data.authorUid is string
-        && resource.data.status in ['New Idea', 'For Discussion', 'Shortlisted', 'Approved for Planning', 'Converted to Content', 'Archived'];
+      allow get: if isValidId(ideaId) && isActiveAccount();
+      allow list: if isActiveAccount();
 
       allow create: if isValidId(ideaId)
-        && isRegisteredAccount()
+        && isActiveAccount()
         && isValidIdea(incoming(), ideaId)
         && incoming().authorUid == request.auth.uid
         && incoming().convertedContentId == ''
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isTeamHead()
+          isStaffAdmin()
           || incoming().status in ['New Idea', 'For Discussion']
         );
 
       allow update: if isValidId(ideaId)
-        && isRegisteredAccount()
+        && isActiveAccount()
         && isValidIdea(incoming(), ideaId)
         && incoming().id == existing().id
         && incoming().authorUid == existing().authorUid
@@ -736,7 +813,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isTeamHead()
+          isStaffAdmin()
           || (
             isOwner(existing().authorUid)
             && incoming().status == existing().status
@@ -762,24 +839,32 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(ideaId) && isTeamHead();
+      allow delete: if isValidId(ideaId) && isStaffAdmin();
     }
 
     // 9. Content Materials Metadata Collection (Google Docs & Drive References Only)
     match /contents/{contentId} {
-      allow get: if isValidId(contentId) && (isOwner(existing().ownerUid) || isTeamHead());
-      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isTeamHead());
+      allow get: if isValidId(contentId) && isActiveAccount() && (
+        existing().ownerUid == request.auth.uid
+        || ('assignedMemberUids' in existing() && request.auth.uid in existing().assignedMemberUids)
+        || isStaffAdmin()
+      );
+      allow list: if isActiveAccount() && (
+        resource.data.ownerUid == request.auth.uid
+        || request.auth.uid in resource.data.assignedMemberUids
+        || isStaffAdmin()
+      );
 
       allow create: if isValidId(contentId)
-        && isRegisteredAccount()
+        && isActiveAccount()
         && isValidContentEntry(incoming(), contentId)
-        && (incoming().ownerUid == request.auth.uid || isTeamHead())
+        && (incoming().ownerUid == request.auth.uid || isStaffAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (isTeamHead() || incoming().status == 'Draft');
+        && (isStaffAdmin() || incoming().status == 'Draft');
 
       allow update: if isValidId(contentId)
-        && isRegisteredAccount()
+        && isActiveAccount()
         && isValidContentEntry(incoming(), contentId)
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
@@ -788,9 +873,12 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isTeamHead()
+          isStaffAdmin()
           || (
-            isOwner(existing().ownerUid)
+            (
+              existing().ownerUid == request.auth.uid
+              || ('assignedMemberUids' in existing() && request.auth.uid in existing().assignedMemberUids)
+            )
             && (!('archived' in existing()) || existing().archived == false)
             && existing().status in ['Draft', 'For Review']
             && incoming().status in ['Draft', 'For Review']
@@ -810,34 +898,34 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(contentId) && isTeamHead();
+      allow delete: if isValidId(contentId) && isStaffAdmin();
     }
 
     // 10. Team & Member Tasks Collection
     match /tasks/{taskId} {
-      allow get: if isValidId(taskId) && isSignedIn() && (
+      allow get: if isValidId(taskId) && isActiveAccount() && (
         existing().assigneeUid == request.auth.uid
         || ('assigneeUids' in existing() && request.auth.uid in existing().assigneeUids)
-        || isTeamHead()
+        || isStaffAdmin()
       );
-      allow list: if isSignedIn() && (
+      allow list: if isActiveAccount() && (
         resource.data.assigneeUid == request.auth.uid
-        || ('assigneeUids' in resource.data && request.auth.uid in resource.data.assigneeUids)
-        || isTeamHead()
+        || request.auth.uid in resource.data.assigneeUids
+        || isStaffAdmin()
       );
 
       allow create: if isValidId(taskId)
-        && isRegisteredAccount()
+        && isActiveAccount()
         && isValidTask(incoming(), taskId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isTeamHead()
+          isStaffAdmin()
           || (incoming().assigneeUid == request.auth.uid && incoming().assignedByUid == request.auth.uid)
         );
 
       allow update: if isValidId(taskId)
-        && isRegisteredAccount()
+        && isActiveAccount()
         && isValidTask(incoming(), taskId)
         && incoming().id == existing().id
         && incoming().assignedByUid == existing().assignedByUid
@@ -845,7 +933,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isTeamHead()
+          isStaffAdmin()
           || (
             (
               existing().assigneeUid == request.auth.uid
@@ -856,24 +944,22 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(taskId) && isTeamHead();
+      allow delete: if isValidId(taskId) && isStaffAdmin();
     }
 
     // 11. Shared Calendar Activities Collection
     match /calendar_activities/{activityId} {
-      allow get: if isValidId(activityId) && isRegisteredAccount();
-      allow list: if isSignedIn()
-        && resource.data.createdByUid is string
-        && resource.data.approvalStatus in ['Scheduled', 'Pending Review', 'Approved'];
+      allow get: if isValidId(activityId) && isActiveAccount();
+      allow list: if isActiveAccount();
 
       allow create: if isValidId(activityId)
-        && isRegisteredAccount()
+        && isActiveAccount()
         && isValidCalendarActivity(incoming(), activityId)
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isTeamHead()
+          isStaffAdmin()
           || (
             incoming().activityKind == 'Publication Schedule'
             && incoming().approvalStatus == 'Pending Review'
@@ -885,7 +971,7 @@ service cloud.firestore {
         );
 
       allow update: if isValidId(activityId)
-        && isRegisteredAccount()
+        && isActiveAccount()
         && isValidCalendarActivity(incoming(), activityId)
         && incoming().id == existing().id
         && incoming().createdByUid == existing().createdByUid
@@ -893,7 +979,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isTeamHead()
+          isStaffAdmin()
           || (
             isOwner(existing().createdByUid)
             && incoming().approvalStatus == existing().approvalStatus
@@ -914,17 +1000,17 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(activityId)
-        && isRegisteredAccount()
-        && (isTeamHead() || (isOwner(existing().createdByUid) && existing().approvalStatus != 'Approved'));
+        && isActiveAccount()
+        && (isStaffAdmin() || (isOwner(existing().createdByUid) && existing().approvalStatus != 'Approved'));
     }
 
     // 12. Activity Logs Collection (Immutable Audit Trail)
     match /activity_logs/{logId} {
-      allow get: if isValidId(logId) && isTeamHead();
-      allow list: if isSignedIn() && isTeamHead();
+      allow get: if isValidId(logId) && isStaffAdmin();
+      allow list: if isStaffAdmin();
 
       allow create: if isValidId(logId)
-        && isRegisteredAccount()
+        && isActiveAccount()
         && isValidActivityLog(incoming(), logId)
         && incoming().createdAt == request.time;
 
@@ -933,17 +1019,17 @@ service cloud.firestore {
 
     // 13. Member Notifications Collection
     match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && isSignedIn() && (existing().recipientUid == request.auth.uid || isTeamHead());
-      allow list: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isTeamHead());
+      allow get: if isValidId(notifId) && isActiveAccount() && (existing().recipientUid == request.auth.uid || isStaffAdmin());
+      allow list: if isActiveAccount() && (resource.data.recipientUid == request.auth.uid || isStaffAdmin());
 
       allow create: if isValidId(notifId)
-        && isTeamHead()
+        && isStaffAdmin()
         && isValidNotification(incoming(), notifId)
         && incoming().senderUid == request.auth.uid
         && incoming().createdAt == request.time;
 
       allow update: if isValidId(notifId)
-        && isSignedIn()
+        && isActiveAccount()
         && existing().recipientUid == request.auth.uid
         && isValidNotification(incoming(), notifId)
         && incoming().id == existing().id
@@ -952,7 +1038,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
 
-      allow delete: if isValidId(notifId) && isTeamHead();
+      allow delete: if isValidId(notifId) && isStaffAdmin();
     }
   }
 }
