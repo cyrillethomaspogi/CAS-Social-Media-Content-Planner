@@ -36,6 +36,11 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isEligibleOwnerAuth() {
+      return isEmailVerified()
+        && request.auth.token.email == 'johnlloydyesha@gmail.com';
+    }
+
     function isRegisteredAccount() {
       return isSignedIn()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid));
@@ -50,9 +55,10 @@ service cloud.firestore {
         && (!('accountStatus' in callerUserDoc()) || callerUserDoc().accountStatus == 'Active');
     }
 
-    // Permanent UID-bound Owner / Super Admin check (supports Google or Email/Password)
+    // Permanent UID-bound Owner / Super Admin check
     function isOwnerRole() {
-      return isActiveAccount()
+      return isEmailVerified()
+        && isActiveAccount()
         && callerUserDoc().role == 'owner'
         && ('isOwner' in callerUserDoc() && callerUserDoc().isOwner == true)
         && exists(/databases/$(database)/documents/system_config/owner)
@@ -100,6 +106,8 @@ service cloud.firestore {
           'isOwner',
           'isAdmin',
           'authorizationClaims',
+          'promotionNoticePending',
+          'promotedAt',
           'createdAt',
           'updatedAt'
         ])
@@ -132,7 +140,32 @@ service cloud.firestore {
         && (!('isOwner' in data) || data.isOwner is bool)
         && (!('isAdmin' in data) || data.isAdmin is bool)
         && (!('authorizationClaims' in data) || data.authorizationClaims is map)
+        && (!('promotionNoticePending' in data) || data.promotionNoticePending is bool)
+        && (!('promotedAt' in data) || data.promotedAt is timestamp)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOwnerConfig(data) {
+      return data.keys().hasAll(['ownerUid', 'ownerFullName', 'claimed', 'claimedAt'])
+        && data.keys().hasOnly(['ownerUid', 'ownerFullName', 'claimed', 'claimedAt'])
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerFullName is string
+        && data.ownerFullName == 'John Lloyd Romero'
+        && data.claimed is bool
+        && data.claimed == true
+        && data.claimedAt is timestamp;
+    }
+
+    function isValidTeamHeadLimitConfig(data) {
+      return data.keys().hasAll(['maxTeamHeads', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['maxTeamHeads', 'activeTeamHeadCount', 'updatedByUid', 'updatedAt'])
+        && data.maxTeamHeads is int
+        && data.maxTeamHeads >= 1 && data.maxTeamHeads <= 100
+        && (!('activeTeamHeadCount' in data) || (data.activeTeamHeadCount is int && data.activeTeamHeadCount >= 0))
+        && data.updatedByUid is string
+        && isValidId(data.updatedByUid)
         && data.updatedAt is timestamp;
     }
 
@@ -304,6 +337,7 @@ service cloud.firestore {
           'googleDocUrl',
           'googleDocTitle',
           'driveFolderId',
+          'driveFolderUrl',
           'driveAssets',
           'archived',
           'archivedAt',
@@ -334,6 +368,7 @@ service cloud.firestore {
         && (data.googleDocUrl == '' || data.googleDocUrl.matches('^https://docs\\.google\\.com/.*$'))
         && data.googleDocTitle is string && data.googleDocTitle.size() <= 200
         && data.driveFolderId is string && data.driveFolderId.size() <= 256
+        && (!('driveFolderUrl' in data) || (data.driveFolderUrl is string && data.driveFolderUrl.size() <= 2048 && (data.driveFolderUrl == '' || data.driveFolderUrl.matches('^https://drive\\.google\\.com/.*$'))))
         && data.driveAssets is list && data.driveAssets.size() <= 20
         && (data.driveAssets.size() == 0 || isValidDriveAssetItem(data.driveAssets[0]))
         && (!('archived' in data) || data.archived is bool)
@@ -631,7 +666,7 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // 4. Users Collection (PII isolated; RBAC & status fields immutable from client SDK)
+    // 4. Users Collection (PII isolated; Role escalation blocked & Owner Governance enforced)
     match /users/{userId} {
       allow get: if isValidId(userId) && (
         (request.auth != null && request.auth.uid == userId)
@@ -644,22 +679,47 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), userId)
         && 'authProvider' in incoming()
         && incoming().email == request.auth.token.email
-        && incoming().role == 'team_member'
         && (!('isOwner' in incoming()) || incoming().isOwner == false)
-        && (!('isAdmin' in incoming()) || incoming().isAdmin == false)
         && !('authorizationClaims' in incoming())
+        && !('promotionNoticePending' in incoming())
+        && !('promotedAt' in incoming())
         && (!('accountStatus' in incoming()) || incoming().accountStatus == 'Active')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
           (
-            incoming().authProvider == 'password'
-            && request.auth.token.firebase.sign_in_provider == 'password'
+            incoming().role == 'team_member'
+            && (!('isAdmin' in incoming()) || incoming().isAdmin == false)
+            && (
+              (
+                incoming().authProvider == 'password'
+                && request.auth.token.firebase.sign_in_provider == 'password'
+              )
+              || (
+                incoming().authProvider == 'google.com'
+                && request.auth.token.firebase.sign_in_provider == 'google.com'
+                && isEmailVerified()
+              )
+            )
           )
           || (
-            incoming().authProvider == 'google.com'
+            incoming().role == 'team_head'
+            && ('isAdmin' in incoming() && incoming().isAdmin == true)
+            && incoming().authProvider == 'google.com'
             && request.auth.token.firebase.sign_in_provider == 'google.com'
             && isEmailVerified()
+            && (
+              !exists(/databases/$(database)/documents/platform_settings/registration)
+              || get(/databases/$(database)/documents/platform_settings/registration).data.teamHeadRegistrationOpen == true
+            )
+            && (
+              !exists(/databases/$(database)/documents/system_config/team_head_limit)
+              || !('activeTeamHeadCount' in get(/databases/$(database)/documents/system_config/team_head_limit).data)
+              || (
+                get(/databases/$(database)/documents/system_config/team_head_limit).data.activeTeamHeadCount < get(/databases/$(database)/documents/system_config/team_head_limit).data.maxTeamHeads
+                && getAfter(/databases/$(database)/documents/system_config/team_head_limit).data.activeTeamHeadCount == get(/databases/$(database)/documents/system_config/team_head_limit).data.activeTeamHeadCount + 1
+              )
+            )
           )
         );
 
@@ -667,29 +727,38 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().email == existing().email
-        && incoming().role == existing().role
-        && (
-          (!('isOwner' in existing()) && !('isOwner' in incoming()))
-          || ('isOwner' in existing() && 'isOwner' in incoming() && incoming().isOwner == existing().isOwner)
-        )
-        && (
-          (!('isAdmin' in existing()) && !('isAdmin' in incoming()))
-          || ('isAdmin' in existing() && 'isAdmin' in incoming() && incoming().isAdmin == existing().isAdmin)
-        )
-        && (
-          (!('authorizationClaims' in existing()) && !('authorizationClaims' in incoming()))
-          || ('authorizationClaims' in existing() && 'authorizationClaims' in incoming() && incoming().authorizationClaims == existing().authorizationClaims)
-        )
-        && (
-          !('authProvider' in existing())
-          || ('authProvider' in incoming() && incoming().authProvider == existing().authProvider)
-        )
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          // Action 1: Active user editing own basic profile details
           (
             isOwner(userId)
             && isActiveAccount()
+            && incoming().role == existing().role
+            && (
+              (!('isOwner' in existing()) && !('isOwner' in incoming()))
+              || ('isOwner' in existing() && 'isOwner' in incoming() && incoming().isOwner == existing().isOwner)
+            )
+            && (
+              (!('isAdmin' in existing()) && !('isAdmin' in incoming()))
+              || ('isAdmin' in existing() && 'isAdmin' in incoming() && incoming().isAdmin == existing().isAdmin)
+            )
+            && (
+              (!('authorizationClaims' in existing()) && !('authorizationClaims' in incoming()))
+              || ('authorizationClaims' in existing() && 'authorizationClaims' in incoming() && incoming().authorizationClaims == existing().authorizationClaims)
+            )
+            && (
+              (!('promotionNoticePending' in existing()) && !('promotionNoticePending' in incoming()))
+              || ('promotionNoticePending' in existing() && 'promotionNoticePending' in incoming() && incoming().promotionNoticePending == existing().promotionNoticePending)
+            )
+            && (
+              (!('promotedAt' in existing()) && !('promotedAt' in incoming()))
+              || ('promotedAt' in existing() && 'promotedAt' in incoming() && incoming().promotedAt == existing().promotedAt)
+            )
+            && (
+              !('authProvider' in existing())
+              || ('authProvider' in incoming() && incoming().authProvider == existing().authProvider)
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName',
               'program',
@@ -699,10 +768,132 @@ service cloud.firestore {
               'updatedAt'
             ])
           )
+          // Action 2: Promoted Team Head completing verified Google Sign-In verification
+          || (
+            isOwner(userId)
+            && isActiveAccount()
+            && isEmailVerified()
+            && request.auth.token.firebase.sign_in_provider == 'google.com'
+            && existing().role == 'team_head'
+            && incoming().role == 'team_head'
+            && (
+              (!('isOwner' in existing()) && !('isOwner' in incoming()))
+              || ('isOwner' in existing() && 'isOwner' in incoming() && incoming().isOwner == existing().isOwner)
+            )
+            && (
+              (!('isAdmin' in existing()) && !('isAdmin' in incoming()))
+              || ('isAdmin' in existing() && 'isAdmin' in incoming() && incoming().isAdmin == existing().isAdmin)
+            )
+            && (
+              (!('authorizationClaims' in existing()) && !('authorizationClaims' in incoming()))
+              || ('authorizationClaims' in existing() && 'authorizationClaims' in incoming() && incoming().authorizationClaims == existing().authorizationClaims)
+            )
+            && (
+              (!('promotedAt' in existing()) && !('promotedAt' in incoming()))
+              || ('promotedAt' in existing() && 'promotedAt' in incoming() && incoming().promotedAt == existing().promotedAt)
+            )
+            && incoming().authProvider == 'google.com'
+            && incoming().promotionNoticePending == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authProvider',
+              'promotionNoticePending',
+              'updatedAt'
+            ])
+          )
+          // Action 3: One-Time Atomic Owner Claim bound to verified John Lloyd Romero
+          || (
+            isOwner(userId)
+            && isEligibleOwnerAuth()
+            && existing().fullName == 'John Lloyd Romero'
+            && (!('accountStatus' in existing()) || existing().accountStatus == 'Active')
+            && !exists(/databases/$(database)/documents/system_config/owner)
+            && existsAfter(/databases/$(database)/documents/system_config/owner)
+            && getAfter(/databases/$(database)/documents/system_config/owner).data.ownerUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/system_config/owner).data.claimed == true
+            && incoming().role == 'owner'
+            && incoming().isOwner == true
+            && incoming().isAdmin == true
+            && incoming().accountStatus == 'Active'
+            && (
+              (!('promotionNoticePending' in existing()) && !('promotionNoticePending' in incoming()))
+              || ('promotionNoticePending' in existing() && 'promotionNoticePending' in incoming() && incoming().promotionNoticePending == existing().promotionNoticePending)
+            )
+            && (
+              (!('promotedAt' in existing()) && !('promotedAt' in incoming()))
+              || ('promotedAt' in existing() && 'promotedAt' in incoming() && incoming().promotedAt == existing().promotedAt)
+            )
+            && (
+              !('authProvider' in existing())
+              || ('authProvider' in incoming() && incoming().authProvider == existing().authProvider)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role',
+              'isOwner',
+              'isAdmin',
+              'accountStatus',
+              'authorizationClaims',
+              'updatedAt'
+            ])
+          )
+          // Action 4: Team Head updating Team Member academic / status metadata (role immutable)
           || (
             isStaffAdmin()
+            && userId != request.auth.uid
             && existing().role == 'team_member'
+            && incoming().role == 'team_member'
+            && (
+              (!('isOwner' in existing()) && !('isOwner' in incoming()))
+              || ('isOwner' in existing() && 'isOwner' in incoming() && incoming().isOwner == existing().isOwner)
+            )
+            && (
+              (!('isAdmin' in existing()) && !('isAdmin' in incoming()))
+              || ('isAdmin' in existing() && 'isAdmin' in incoming() && incoming().isAdmin == existing().isAdmin)
+            )
+            && (
+              (!('authorizationClaims' in existing()) && !('authorizationClaims' in incoming()))
+              || ('authorizationClaims' in existing() && 'authorizationClaims' in incoming() && incoming().authorizationClaims == existing().authorizationClaims)
+            )
+            && (
+              (!('promotionNoticePending' in existing()) && !('promotionNoticePending' in incoming()))
+              || ('promotionNoticePending' in existing() && 'promotionNoticePending' in incoming() && incoming().promotionNoticePending == existing().promotionNoticePending)
+            )
+            && (
+              (!('promotedAt' in existing()) && !('promotedAt' in incoming()))
+              || ('promotedAt' in existing() && 'promotedAt' in incoming() && incoming().promotedAt == existing().promotedAt)
+            )
+            && (
+              !('authProvider' in existing())
+              || ('authProvider' in incoming() && incoming().authProvider == existing().authProvider)
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
+              'program',
+              'section',
+              'teamPosition',
+              'accountStatus',
+              'updatedAt'
+            ])
+          )
+          // Action 5: Owner-Only Governance (Edit Role between Team Member/Head, Disable/Reactivate non-Owner)
+          || (
+            isOwnerRole()
+            && userId != request.auth.uid
+            && existing().role != 'owner'
+            && (!('isOwner' in existing()) || existing().isOwner == false)
+            && incoming().role in ['team_member', 'team_head']
+            && incoming().isOwner == false
+            && incoming().isAdmin == (incoming().role == 'team_head')
+            && (
+              !('authProvider' in existing())
+              || ('authProvider' in incoming() && incoming().authProvider == existing().authProvider)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role',
+              'isOwner',
+              'isAdmin',
+              'authorizationClaims',
+              'promotionNoticePending',
+              'promotedAt',
+              'accountStatus',
               'program',
               'section',
               'teamPosition',
@@ -711,7 +902,11 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if false;
+      allow delete: if isValidId(userId)
+        && isOwnerRole()
+        && userId != request.auth.uid
+        && existing().role != 'owner'
+        && (!('isOwner' in existing()) || existing().isOwner == false);
 
       // User-scoped Google Drive destination preferences
       match /preferences/{prefId} {
@@ -724,17 +919,66 @@ service cloud.firestore {
           && isActiveAccount()
           && isValidDrivePreference(incoming(), userId)
           && incoming().updatedAt == request.time;
-        allow delete: if false;
+        allow delete: if isValidId(userId)
+          && isValidId(prefId)
+          && prefId == 'drive'
+          && isOwnerRole()
+          && userId != request.auth.uid;
       }
     }
 
-    // 4b. System Governance Config (Server-only writes via Admin SDK; strictly scoped reads)
+    // 4b. System Governance Config (Owner-controlled; one-time immutable Owner singleton)
     match /system_config/{docId} {
       allow get: if isValidId(docId) && (
-        (docId == 'team_head_limit' && isStaffAdmin())
-        || (docId == 'owner' && isOwnerRole())
+        (docId == 'team_head_limit' && (isEmailVerified() || isStaffAdmin()))
+        || (docId == 'owner' && (isOwnerRole() || isEligibleOwnerAuth()))
       );
-      allow list, create, update, delete: if false;
+      allow list: if false;
+
+      allow create: if isValidId(docId) && (
+        (
+          docId == 'owner'
+          && isEligibleOwnerAuth()
+          && !exists(/databases/$(database)/documents/system_config/owner)
+          && isValidOwnerConfig(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().claimedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner'
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.isOwner == true
+        )
+        || (
+          docId == 'team_head_limit'
+          && isOwnerRole()
+          && isValidTeamHeadLimitConfig(incoming())
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().updatedAt == request.time
+        )
+      );
+
+      allow update: if isValidId(docId)
+        && docId == 'team_head_limit'
+        && isValidTeamHeadLimitConfig(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          (isOwnerRole() && incoming().updatedByUid == request.auth.uid)
+          || (
+            isEmailVerified()
+            && request.auth.token.firebase.sign_in_provider == 'google.com'
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'team_head'
+            && incoming().maxTeamHeads == existing().maxTeamHeads
+            && incoming().updatedByUid == existing().updatedByUid
+            && ('activeTeamHeadCount' in existing())
+            && ('activeTeamHeadCount' in incoming())
+            && incoming().activeTeamHeadCount == existing().activeTeamHeadCount + 1
+            && incoming().activeTeamHeadCount <= existing().maxTeamHeads
+            && incoming().diff(existing()).affectedKeys().hasOnly(['activeTeamHeadCount', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
     }
 
     // 5. Platform Registration Settings (Admin toggle for adding new Team Head accounts)
@@ -892,6 +1136,7 @@ service cloud.firestore {
               'googleDocUrl',
               'googleDocTitle',
               'driveFolderId',
+              'driveFolderUrl',
               'driveAssets',
               'updatedAt'
             ])
@@ -1012,6 +1257,7 @@ service cloud.firestore {
       allow create: if isValidId(logId)
         && isActiveAccount()
         && isValidActivityLog(incoming(), logId)
+        && incoming().actorRole == callerUserDoc().role
         && incoming().createdAt == request.time;
 
       allow update, delete: if false;

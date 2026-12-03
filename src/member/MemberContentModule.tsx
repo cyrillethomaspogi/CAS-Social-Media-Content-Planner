@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FilePlus2,
   FileText,
+  FolderOpen,
   Image as ImageIcon,
   Link2,
   Loader2,
@@ -14,6 +15,7 @@ import {
   Send,
   X,
 } from 'lucide-react';
+import { DriveFolderReminderModal } from '../components/DriveFolderReminderModal';
 import { UserProfile } from '../services/firebaseClient';
 import {
   CAS_CONTENT_CATEGORIES,
@@ -22,6 +24,7 @@ import {
   createContentEntry,
   todayISODate,
   updateContentEntry,
+  validateGoogleDriveFolderUrl,
 } from '../services/memberFirestore';
 
 interface MemberContentModuleProps {
@@ -98,6 +101,16 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
   const [newTargetDate, setNewTargetDate] = useState(todayISODate());
   const [newDocUrl, setNewDocUrl] = useState('');
   const [creatingContent, setCreatingContent] = useState(false);
+  const [driveReminderOpen, setDriveReminderOpen] = useState(false);
+  const [pendingCreatePayload, setPendingCreatePayload] = useState<{
+    title: string;
+    category: string;
+    brief: string;
+    targetDate: string;
+    googleDocId: string;
+    googleDocUrl: string;
+    googleDocTitle: string;
+  } | null>(null);
 
   // Selected content workspace state
   const [editTitle, setEditTitle] = useState('');
@@ -108,10 +121,12 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
   const [editTargetDate, setEditTargetDate] = useState('');
   const [savingMeta, setSavingMeta] = useState(false);
 
-  // Document link state
+  // Document link & Drive folder link state
   const [docUrlInput, setDocUrlInput] = useState('');
   const [docTitleInput, setDocTitleInput] = useState('');
   const [savingDocLink, setSavingDocLink] = useState(false);
+  const [driveFolderUrlInput, setDriveFolderUrlInput] = useState('');
+  const [savingDriveFolderLink, setSavingDriveFolderLink] = useState(false);
 
   // Feedback
   const [actionError, setActionError] = useState<string | null>(null);
@@ -157,9 +172,10 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
     setEditTargetDate(selectedContent.targetDate);
     setDocUrlInput(selectedContent.googleDocUrl || '');
     setDocTitleInput(selectedContent.googleDocTitle || '');
+    setDriveFolderUrlInput(selectedContent.driveFolderUrl || '');
     setActionError(null);
     setActionSuccess(null);
-  }, [selectedContent?.id]);
+  }, [selectedContent?.id, selectedContent?.driveFolderUrl]);
 
   const handleCopyLink = async (key: string, url: string) => {
     try {
@@ -173,7 +189,7 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
     }
   };
 
-  const handleCreateContent = async (e: React.FormEvent) => {
+  const handleCreateContent = (e: React.FormEvent) => {
     e.preventDefault();
     setActionError(null);
     setActionSuccess(null);
@@ -189,26 +205,47 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
       return;
     }
 
+    setPendingCreatePayload({
+      title: newTitle.trim(),
+      category: newCategory,
+      brief: newBrief,
+      targetDate: newTargetDate,
+      googleDocId: docCheck.docId,
+      googleDocUrl: docCheck.url,
+      googleDocTitle: docCheck.url ? newTitle.trim() : '',
+    });
+    setDriveReminderOpen(true);
+  };
+
+  const commitCreateContent = async (
+    driveFolderUrl: string,
+    driveFolderId: string
+  ) => {
+    if (!pendingCreatePayload) return;
     setCreatingContent(true);
+    setActionError(null);
     try {
       const created = await createContentEntry(profile, {
-        title: newTitle,
-        category: newCategory,
-        brief: newBrief,
-        targetDate: newTargetDate,
-        googleDocId: docCheck.docId,
-        googleDocUrl: docCheck.url,
-        googleDocTitle: docCheck.url ? newTitle.trim() : '',
+        ...pendingCreatePayload,
+        driveFolderId,
+        driveFolderUrl,
       });
 
       setNewTitle('');
       setNewBrief('');
       setNewDocUrl('');
       setNewTargetDate(todayISODate());
+      setPendingCreatePayload(null);
+      setDriveReminderOpen(false);
       setShowCreateForm(false);
       setSelectedId(created.id);
-      setActionSuccess('Content entry saved.');
+      setActionSuccess(
+        driveFolderUrl
+          ? 'Content entry and Google Drive folder link saved.'
+          : 'Content entry saved.'
+      );
     } catch (err: unknown) {
+      setDriveReminderOpen(false);
       setActionError(
         err instanceof Error ? err.message : 'Unable to create content entry.'
       );
@@ -286,6 +323,40 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
       );
     } finally {
       setSavingDocLink(false);
+    }
+  };
+
+  const handleSaveDriveFolderLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedContent) return;
+    setActionError(null);
+    setActionSuccess(null);
+
+    const folderCheck = validateGoogleDriveFolderUrl(driveFolderUrlInput);
+    if (!folderCheck.valid) {
+      setActionError(folderCheck.error || 'Invalid Google Drive folder URL.');
+      return;
+    }
+
+    setSavingDriveFolderLink(true);
+    try {
+      await updateContentEntry(selectedContent.id, {
+        driveFolderId: folderCheck.folderId,
+        driveFolderUrl: folderCheck.url,
+      });
+      setActionSuccess(
+        folderCheck.url
+          ? 'Google Drive folder link saved.'
+          : 'Google Drive folder link cleared.'
+      );
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to update Google Drive folder link.'
+      );
+    } finally {
+      setSavingDriveFolderLink(false);
     }
   };
 
@@ -560,6 +631,20 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
                     <span className="text-[#C4C2B7]" aria-hidden="true">
                       |
                     </span>
+                    <span
+                      className={
+                        entry.driveFolderUrl
+                          ? 'font-medium text-[#0F401D]'
+                          : 'text-[#5B665F]'
+                      }
+                    >
+                      {entry.driveFolderUrl
+                        ? 'Drive Folder Linked'
+                        : 'No Drive Folder'}
+                    </span>
+                    <span className="text-[#C4C2B7]" aria-hidden="true">
+                      |
+                    </span>
                     <span className="font-mono tabular-nums text-[#424E46]">
                       {entry.driveAssets.length}{' '}
                       {entry.driveAssets.length === 1
@@ -819,6 +904,104 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
                 )}
               </section>
 
+              {/* Google Drive Folder for Photos & Captured Materials */}
+              <section className="space-y-3 border-b border-[#ECEAE2] pb-6">
+                <div>
+                  <h3 className="font-editorial text-base font-semibold text-[#141D17]">
+                    Google Drive Folder (Photos &amp; Materials)
+                  </h3>
+                  <p className="text-xs text-[#5B665F]">
+                    Save the Google Drive folder link for photos and captured materials so the team can open or copy it to the group chat (GC).
+                  </p>
+                </div>
+
+                {selectedContent.driveFolderUrl && (
+                  <div className="flex flex-col gap-3 rounded-md border border-[#C7DEC9] bg-[#F2F7F3] p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <FolderOpen className="h-5 w-5 shrink-0 text-[#0F401D]" />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-[#141D17]">
+                          {selectedContent.title} — Media Folder
+                        </p>
+                        <p className="truncate font-mono text-[11px] text-[#5B665F]">
+                          {selectedContent.driveFolderUrl}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {toSafeHttpsUrl(selectedContent.driveFolderUrl) && (
+                        <a
+                          href={toSafeHttpsUrl(selectedContent.driveFolderUrl)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-[#0F401D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0A2E14] whitespace-nowrap"
+                        >
+                          <span>Open Drive Folder</span>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyLink(
+                            'driveFolder',
+                            selectedContent.driveFolderUrl || ''
+                          )
+                        }
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#D5D4CB] bg-white px-3 py-1.5 text-xs font-medium text-[#141D17] hover:bg-[#FAF9F5] whitespace-nowrap"
+                      >
+                        {copiedKey === 'driveFolder' ? (
+                          <Check className="h-3.5 w-3.5 text-[#0F401D]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {copiedKey === 'driveFolder'
+                            ? 'Copied for GC!'
+                            : 'Copy Link for GC'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {!isLocked && (
+                  <form
+                    onSubmit={handleSaveDriveFolderLink}
+                    className="space-y-3 rounded-md border border-[#E4E2D8] bg-[#FAF9F5] p-4"
+                  >
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#141D17]">
+                        Google Drive Folder URL
+                      </label>
+                      <input
+                        type="url"
+                        value={driveFolderUrlInput}
+                        onChange={(e) => setDriveFolderUrlInput(e.target.value)}
+                        placeholder="https://drive.google.com/drive/folders/..."
+                        className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-white px-3 py-2 text-xs text-[#141D17]"
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={savingDriveFolderLink}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#0F401D] bg-white px-3.5 py-1.5 text-xs font-medium text-[#0F401D] hover:bg-[#E6ECE5] disabled:opacity-60"
+                      >
+                        {savingDriveFolderLink ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <FolderOpen className="h-3.5 w-3.5" />
+                        )}
+                        <span>Save Folder Link</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </section>
+
               {/* Attached Visual References */}
               <section className="space-y-3">
                 <div>
@@ -892,6 +1075,18 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
           )}
         </div>
       </div>
+
+      <DriveFolderReminderModal
+        open={driveReminderOpen}
+        contentTitle={pendingCreatePayload?.title || newTitle}
+        busy={creatingContent}
+        onSaveLink={(url, folderId) => commitCreateContent(url, folderId)}
+        onSkip={() => commitCreateContent('', '')}
+        onCancel={() => {
+          setDriveReminderOpen(false);
+          setPendingCreatePayload(null);
+        }}
+      />
     </div>
   );
 };

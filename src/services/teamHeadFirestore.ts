@@ -1069,6 +1069,7 @@ export async function convertIdeaAsTeamHead(
     googleDocUrl: '',
     googleDocTitle: '',
     driveFolderId: (options.driveFolderId || '').slice(0, 256),
+    driveFolderUrl: '',
     driveAssets: [],
     archived: false,
     reviewHistory: [],
@@ -1133,6 +1134,7 @@ export async function createHeadContentEntry(
     googleDocUrl?: string;
     googleDocTitle?: string;
     driveFolderId?: string;
+    driveFolderUrl?: string;
     driveAssets?: DriveAssetReference[];
     sourceIdeaId?: string;
   }
@@ -1158,6 +1160,7 @@ export async function createHeadContentEntry(
     googleDocUrl: (input.googleDocUrl || '').slice(0, 2048),
     googleDocTitle: (input.googleDocTitle || '').slice(0, 200),
     driveFolderId: (input.driveFolderId || '').slice(0, 256),
+    driveFolderUrl: (input.driveFolderUrl || '').slice(0, 2048),
     driveAssets: (input.driveAssets || []).slice(0, 20),
     archived: false,
     reviewHistory: [],
@@ -1195,6 +1198,7 @@ export async function updateHeadContentEntry(
     googleDocUrl: string;
     googleDocTitle: string;
     driveFolderId: string;
+    driveFolderUrl: string;
     driveAssets: DriveAssetReference[];
     archived: boolean;
     archivedAt: string;
@@ -1231,6 +1235,8 @@ export async function updateHeadContentEntry(
     cleanPatch.googleDocTitle = patch.googleDocTitle.slice(0, 200);
   if (patch.driveFolderId !== undefined)
     cleanPatch.driveFolderId = patch.driveFolderId.slice(0, 256);
+  if (patch.driveFolderUrl !== undefined)
+    cleanPatch.driveFolderUrl = patch.driveFolderUrl.slice(0, 2048);
   if (patch.driveAssets !== undefined)
     cleanPatch.driveAssets = patch.driveAssets.slice(0, 20);
   if (patch.archived !== undefined) cleanPatch.archived = patch.archived;
@@ -1486,8 +1492,10 @@ export function buildContentPlansCsv(params: {
       c.assignedMemberNames && c.assignedMemberNames.length > 0
         ? c.assignedMemberNames.join('; ')
         : c.ownerName;
-    const driveLinks = (c.driveAssets || [])
-      .map((a) => a.url || a.name)
+    const driveLinks = [
+      c.driveFolderUrl || '',
+      ...(c.driveAssets || []).map((a) => a.url || a.name),
+    ]
       .filter(Boolean)
       .join('; ');
 

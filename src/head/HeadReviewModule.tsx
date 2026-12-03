@@ -5,6 +5,7 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  FolderOpen,
   Image as ImageIcon,
   MessageSquareWarning,
   RotateCcw,
@@ -308,6 +309,61 @@ export const HeadReviewModule: React.FC<HeadReviewModuleProps> = ({
                 ) : (
                   <p className="text-xs text-[#5B665F]">
                     No external document link attached to this submission.
+                  </p>
+                )}
+              </div>
+
+              {/* Linked Google Drive Folder */}
+              <div className="space-y-3 border-b border-[#ECEAE2] pb-5">
+                <h3 className="text-xs font-semibold text-[#141D17]">
+                  Google Drive Media Folder
+                </h3>
+                {selectedContent.driveFolderUrl ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#C7DEC9] bg-[#F2F7F3] p-4">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <FolderOpen className="h-4 w-4 shrink-0 text-[#0F401D]" />
+                      <span className="truncate font-mono text-[11px] text-[#0F401D]">
+                        {selectedContent.driveFolderUrl}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {toSafeHttpsUrl(selectedContent.driveFolderUrl) && (
+                        <a
+                          href={toSafeHttpsUrl(selectedContent.driveFolderUrl)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md bg-[#0F401D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0A2E14]"
+                        >
+                          <span>Open Folder</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy(
+                            `drive_${selectedContent.id}`,
+                            selectedContent.driveFolderUrl || ''
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-[#D5D4CB] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141D17]"
+                      >
+                        {copiedId === `drive_${selectedContent.id}` ? (
+                          <Check className="h-3 w-3 text-[#0F401D]" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        <span>
+                          {copiedId === `drive_${selectedContent.id}`
+                            ? 'Copied for GC!'
+                            : 'Copy Link for GC'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#5B665F]">
+                    No Google Drive folder link attached to this submission.
                   </p>
                 )}
               </div>

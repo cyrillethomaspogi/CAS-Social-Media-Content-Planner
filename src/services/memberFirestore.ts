@@ -89,9 +89,37 @@ export interface ContentEntryDoc {
   googleDocUrl: string;
   googleDocTitle: string;
   driveFolderId: string;
+  driveFolderUrl?: string;
   driveAssets: DriveAssetReference[];
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export function validateGoogleDriveFolderUrl(raw: string): {
+  valid: boolean;
+  url: string;
+  folderId: string;
+  error?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, url: '', folderId: '' };
+  }
+  if (!trimmed.startsWith('https://drive.google.com/')) {
+    return {
+      valid: false,
+      url: '',
+      folderId: '',
+      error:
+        'Google Drive folder link must start with https://drive.google.com/ or be left blank.',
+    };
+  }
+  const match = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  return {
+    valid: true,
+    url: trimmed.slice(0, 2048),
+    folderId: match?.[1] ? match[1].slice(0, 256) : '',
+  };
 }
 
 export interface MemberTaskDoc {
@@ -346,6 +374,7 @@ export async function convertApprovedIdeaToContent(
     googleDocUrl: '',
     googleDocTitle: '',
     driveFolderId: (options.driveFolderId || '').slice(0, 256),
+    driveFolderUrl: '',
     driveAssets: [],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -451,6 +480,7 @@ export async function createContentEntry(
     googleDocUrl?: string;
     googleDocTitle?: string;
     driveFolderId?: string;
+    driveFolderUrl?: string;
     driveAssets?: DriveAssetReference[];
     sourceIdeaId?: string;
     status?: 'Draft' | 'For Review';
@@ -472,6 +502,7 @@ export async function createContentEntry(
     googleDocUrl: (input.googleDocUrl || '').slice(0, 2048),
     googleDocTitle: (input.googleDocTitle || '').slice(0, 200),
     driveFolderId: (input.driveFolderId || '').slice(0, 256),
+    driveFolderUrl: (input.driveFolderUrl || '').slice(0, 2048),
     driveAssets: (input.driveAssets || []).slice(0, 20),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -497,6 +528,7 @@ export async function updateContentEntry(
     googleDocUrl: string;
     googleDocTitle: string;
     driveFolderId: string;
+    driveFolderUrl: string;
     driveAssets: DriveAssetReference[];
   }>
 ): Promise<void> {
@@ -519,6 +551,8 @@ export async function updateContentEntry(
     cleanPatch.googleDocTitle = patch.googleDocTitle.slice(0, 200);
   if (patch.driveFolderId !== undefined)
     cleanPatch.driveFolderId = patch.driveFolderId.slice(0, 256);
+  if (patch.driveFolderUrl !== undefined)
+    cleanPatch.driveFolderUrl = patch.driveFolderUrl.slice(0, 2048);
   if (patch.driveAssets !== undefined)
     cleanPatch.driveAssets = patch.driveAssets.slice(0, 20);
 

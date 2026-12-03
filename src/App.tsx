@@ -9,9 +9,9 @@ import { LegalPages } from './pages/LegalPages';
 import { RolePortalPage } from './pages/RolePortalPage';
 import {
   auth,
-  getUserProfile,
   isOwnerProfile,
   signOutAccount,
+  subscribeToUserProfile,
   UserProfile,
 } from './services/firebaseClient';
 import { TeamMemberDashboard } from './member/TeamMemberDashboard';
@@ -41,6 +41,7 @@ const RootController: React.FC = () => {
   );
   const verifiedProfileRef = useRef<UserProfile | null>(null);
   verifiedProfileRef.current = verifiedProfile;
+  const profileUnsubRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const onPopState = () => {
@@ -51,7 +52,12 @@ const RootController: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      if (profileUnsubRef.current) {
+        profileUnsubRef.current();
+        profileUnsubRef.current = null;
+      }
+
       setFirebaseUser(user);
       setRestrictedMessage(null);
 
@@ -61,28 +67,32 @@ const RootController: React.FC = () => {
         return;
       }
 
-      if (verifiedProfileRef.current?.uid === user.uid) {
-        setAuthReady(true);
-        return;
-      }
-
-      try {
-        const profile = await getUserProfile(user.uid);
-        if (profile) {
-          setVerifiedProfile(profile);
-        } else if (verifiedProfileRef.current?.uid !== user.uid) {
-          setVerifiedProfile(null);
+      profileUnsubRef.current = subscribeToUserProfile(
+        user.uid,
+        (profile) => {
+          if (profile) {
+            setVerifiedProfile(profile);
+          } else {
+            setVerifiedProfile(null);
+          }
+          setAuthReady(true);
+        },
+        () => {
+          if (verifiedProfileRef.current?.uid !== user.uid) {
+            setVerifiedProfile(null);
+          }
+          setAuthReady(true);
         }
-      } catch {
-        if (verifiedProfileRef.current?.uid !== user.uid) {
-          setVerifiedProfile(null);
-        }
-      } finally {
-        setAuthReady(true);
-      }
+      );
     });
 
-    return () => unsubscribe();
+    return () => {
+      if (profileUnsubRef.current) {
+        profileUnsubRef.current();
+        profileUnsubRef.current = null;
+      }
+      unsubscribeAuth();
+    };
   }, []);
 
   const navigate = useCallback((path: AppRoute) => {
@@ -131,11 +141,23 @@ const RootController: React.FC = () => {
 
   const expectedRole = route === '/teamhead' ? 'team_head' : 'team_member';
   const isSuspended = verifiedProfile?.accountStatus === 'Suspended';
+  const hasVerifiedGoogle =
+    Boolean(firebaseUser) &&
+    Boolean(firebaseUser?.emailVerified) &&
+    Boolean(
+      firebaseUser?.providerData.some((p) => p.providerId === 'google.com')
+    );
+
   const hasAuthorizedDashboardAccess =
     Boolean(firebaseUser) &&
     Boolean(verifiedProfile) &&
     !isSuspended &&
-    (verifiedProfile?.role === expectedRole || isOwnerProfile(verifiedProfile));
+    (isOwnerProfile(verifiedProfile) ||
+      (expectedRole === 'team_member' &&
+        verifiedProfile?.role === 'team_member') ||
+      (expectedRole === 'team_head' &&
+        verifiedProfile?.role === 'team_head' &&
+        hasVerifiedGoogle));
 
   if (!hasAuthorizedDashboardAccess || !verifiedProfile) {
     return (

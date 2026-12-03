@@ -10,6 +10,7 @@ import {
   Loader2,
   LogIn,
   ShieldCheck,
+  Sparkles,
   Users,
 } from 'lucide-react';
 import { CasHubLogo } from '../components/CasHubLogo';
@@ -17,12 +18,13 @@ import { FirstTimeRegistrationForm } from '../components/FirstTimeRegistrationFo
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { TeamMemberSignUpForm } from '../components/TeamMemberSignUpForm';
 import {
-  authorizeTeamHeadAccess,
+  authorizeTeamHeadUser,
   EMAIL_ADDRESS_REGEX,
   formatFirebaseAuthError,
   getUserProfile,
   inferAuthProvider,
   isOwnerProfile,
+  linkOrSignInGoogleForPromotedUser,
   ManualRegistrationInput,
   registerTeamHeadAccount,
   registerTeamMemberProfile,
@@ -81,6 +83,11 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
       'Your Google account is not authorized to access the Team Head Portal.'
   );
   const [pendingUser, setPendingUser] = useState<User | null>(firebaseUser);
+  const [promotedProfile, setPromotedProfile] = useState<UserProfile | null>(
+    null
+  );
+  const [linkingGoogleForPromotion, setLinkingGoogleForPromotion] =
+    useState(false);
 
   // Email & Password Login fields (Team Member only)
   const [loginEmail, setLoginEmail] = useState('');
@@ -106,6 +113,7 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
       if (!firebaseUser) {
         checkedPortalUidRef.current = null;
         setPendingUser(null);
+        setPromotedProfile(null);
         setView((prev) => {
           if (!isHead && (prev === 'signup' || prev === 'forgot_password')) {
             return prev;
@@ -116,9 +124,13 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
       }
 
       setPendingUser(firebaseUser);
+      const userHasVerifiedGoogle =
+        firebaseUser.emailVerified &&
+        firebaseUser.providerData.some((p) => p.providerId === 'google.com');
 
       if (verifiedProfile) {
         if (verifiedProfile.accountStatus === 'Suspended') {
+          setPromotedProfile(null);
           setRestrictedMessage(
             'Your CAS Content Hub account has been suspended. Please contact the Owner or a Team Head administrator.'
           );
@@ -126,18 +138,27 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
           return;
         }
         if (isOwnerProfile(verifiedProfile)) {
+          setPromotedProfile(null);
           onAuthenticated(verifiedProfile);
           return;
         }
         if (isHead && verifiedProfile.role === 'team_head') {
+          if (!userHasVerifiedGoogle) {
+            setPromotedProfile(verifiedProfile);
+            setView('wrong_portal');
+            return;
+          }
+          setPromotedProfile(null);
           onAuthenticated(verifiedProfile);
           return;
         }
         if (!isHead && verifiedProfile.role === 'team_member') {
+          setPromotedProfile(null);
           onAuthenticated(verifiedProfile);
           return;
         }
         if (isHead && verifiedProfile.role !== 'team_head') {
+          setPromotedProfile(null);
           setRestrictedMessage(
             'Your account is not authorized to access the Team Head Portal.'
           );
@@ -145,6 +166,7 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
           return;
         }
         if (!isHead && verifiedProfile.role === 'team_head') {
+          setPromotedProfile(verifiedProfile);
           setView('wrong_portal');
           return;
         }
@@ -158,20 +180,19 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
       setView('checking');
       try {
         if (isHead) {
-          const idToken = await firebaseUser.getIdToken();
-          const authz = await authorizeTeamHeadAccess(idToken);
+          const authz = await authorizeTeamHeadUser(firebaseUser);
           if (cancelled) return;
           checkedPortalUidRef.current = checkKey;
-          if (!authz.ok || !authz.data.authorized) {
+          if (!authz.authorized) {
             setRestrictedMessage(
-              authz.data.message ||
+              authz.message ||
                 'Your account is not authorized to access the Team Head Portal.'
             );
             setView('restricted');
             return;
           }
-          if (authz.data.registered && authz.data.profile) {
-            onAuthenticated(authz.data.profile);
+          if (authz.registered && authz.profile) {
+            onAuthenticated(authz.profile);
             return;
           }
           setView('register');
@@ -191,8 +212,10 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
               existingProfile.role === 'team_member' ||
               isOwnerProfile(existingProfile)
             ) {
+              setPromotedProfile(null);
               onAuthenticated(existingProfile);
             } else {
+              setPromotedProfile(existingProfile);
               setView('wrong_portal');
             }
             return;
@@ -223,19 +246,18 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
       const checkKey = `${portalKind}:${user.uid}`;
 
       if (isHead) {
-        const idToken = await user.getIdToken();
-        const authz = await authorizeTeamHeadAccess(idToken);
+        const authz = await authorizeTeamHeadUser(user);
         checkedPortalUidRef.current = checkKey;
-        if (!authz.ok || !authz.data.authorized) {
+        if (!authz.authorized) {
           setRestrictedMessage(
-            authz.data.message ||
+            authz.message ||
               'Your Google account is not authorized to access the Team Head Portal.'
           );
           setView('restricted');
           return;
         }
-        if (authz.data.registered && authz.data.profile) {
-          onAuthenticated(authz.data.profile);
+        if (authz.registered && authz.profile) {
+          onAuthenticated(authz.profile);
           return;
         }
         setView('register');
@@ -251,6 +273,7 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
             return;
           }
           if (existingProfile.role === 'team_head') {
+            setPromotedProfile(existingProfile);
             setView('wrong_portal');
             return;
           }
@@ -303,6 +326,7 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
           return;
         }
         if (existingProfile.role === 'team_head') {
+          setPromotedProfile(existingProfile);
           setView('wrong_portal');
           return;
         }
@@ -382,12 +406,41 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
     }
   };
 
+  const handlePromotedGoogleSignIn = async () => {
+    setErrorMessage(null);
+    setLinkingGoogleForPromotion(true);
+    handlingSignInRef.current = true;
+    try {
+      const googleUser = await linkOrSignInGoogleForPromotedUser(
+        promotedProfile?.email
+      );
+      await googleUser.getIdToken(true).catch(() => undefined);
+      const authz = await authorizeTeamHeadUser(googleUser);
+      if (!authz.authorized || !authz.profile) {
+        setErrorMessage(
+          authz.message ||
+            'Unable to verify your Team Head Google Sign-In. Please sign in with the Google account associated with your profile.'
+        );
+        return;
+      }
+      setPromotedProfile(null);
+      onAuthenticated(authz.profile);
+      onNavigatePortal('/teamhead');
+    } catch (err: unknown) {
+      setErrorMessage(formatFirebaseAuthError(err));
+    } finally {
+      handlingSignInRef.current = false;
+      setLinkingGoogleForPromotion(false);
+    }
+  };
+
   const handleSwitchAccount = async () => {
     setErrorMessage(null);
     setResetNotice(null);
     checkedPortalUidRef.current = null;
     await signOutAccount();
     setPendingUser(null);
+    setPromotedProfile(null);
     setView('signin');
   };
 
@@ -504,24 +557,33 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
           ) : view === 'wrong_portal' ? (
             <div className="mt-6">
               <h1 className="font-editorial text-2xl font-semibold text-[#141D17]">
-                Team Head Account Detected
+                Team Head Access Granted
               </h1>
               <p className="mt-2 text-sm leading-relaxed text-[#424E46]">
-                This account is registered under the Team Head role. Continue
-                directly to the Team Head Portal or switch accounts to sign in
-                as a Team Member.
+                Your account ({promotedProfile?.email || pendingUser?.email}) has been granted Team Head privileges. Sign in with Google to access the Team Head Portal.
               </p>
-              <div className="mt-6 flex flex-col gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => onNavigatePortal('/teamhead')}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-md bg-[#6B1422] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#520F1A]"
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="mt-4 rounded-md border border-[#E6C4C8] bg-[#FDF4F4] px-3.5 py-2.5 text-xs leading-relaxed text-[#6B1422]"
                 >
-                  Go to Team Head Portal
-                </button>
+                  {errorMessage}
+                </div>
+              )}
+              <div className="mt-6 flex flex-col gap-2.5">
+                <GoogleSignInButton
+                  onClick={handlePromotedGoogleSignIn}
+                  disabled={linkingGoogleForPromotion}
+                  label={
+                    linkingGoogleForPromotion
+                      ? 'Verifying Google Account...'
+                      : 'Sign in with Google'
+                  }
+                />
                 <button
                   type="button"
                   onClick={handleSwitchAccount}
+                  disabled={linkingGoogleForPromotion}
                   className="inline-flex min-h-[44px] w-full items-center justify-center rounded-md border border-[#E4E2D8] bg-white px-4 py-2.5 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC]"
                 >
                   Switch Account
@@ -849,6 +911,75 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
           )}
         </div>
       </main>
+
+      {/* Option B: Automatic Promotion Notification Pop-up for Promoted Users */}
+      {promotedProfile && promotedProfile.role === 'team_head' && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#141D17]/55 px-4 py-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="promotion-popup-title"
+        >
+          <div className="w-full max-w-md rounded-lg border border-[#C7DEC9] bg-white p-6 shadow-2xl sm:p-7">
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-[#C7DEC9] bg-[#F2F7F3] text-[#0F401D]">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div>
+                <h2
+                  id="promotion-popup-title"
+                  className="font-editorial text-2xl font-semibold text-[#141D17]"
+                >
+                  Congratulations! You&apos;ve been promoted!
+                </h2>
+                <p className="mt-1 text-xs font-medium text-[#0F401D]">
+                  {promotedProfile.fullName} · {promotedProfile.email}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-2 text-sm leading-relaxed text-[#424E46]">
+              <p>
+                Your CAS Content Hub account has been granted{' '}
+                <strong className="text-[#141D17]">Team Head</strong> access.
+              </p>
+              <p>
+                To continue, please sign in using your Google account to access the Team Head Portal.
+              </p>
+            </div>
+
+            {errorMessage && (
+              <div
+                role="alert"
+                className="mt-4 rounded-md border border-[#E6C4C8] bg-[#FDF4F4] px-3.5 py-2.5 text-xs leading-relaxed text-[#6B1422]"
+              >
+                {errorMessage}
+              </div>
+            )}
+
+            <div className="mt-6 flex flex-col gap-3">
+              <GoogleSignInButton
+                onClick={handlePromotedGoogleSignIn}
+                disabled={linkingGoogleForPromotion}
+                label={
+                  linkingGoogleForPromotion
+                    ? 'Connecting Google Account...'
+                    : 'Sign in with Google'
+                }
+              />
+
+              <button
+                type="button"
+                disabled={linkingGoogleForPromotion}
+                onClick={handleSwitchAccount}
+                className="inline-flex min-h-[40px] w-full items-center justify-center rounded-md border border-[#E4E2D8] bg-white px-4 py-2 text-xs font-medium text-[#5B665F] hover:bg-[#FAF9F5] hover:text-[#141D17]"
+              >
+                Use a Different Account
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

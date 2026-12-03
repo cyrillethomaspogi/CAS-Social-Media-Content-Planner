@@ -5,6 +5,7 @@ import {
   deleteUser,
   getAuth,
   GoogleAuthProvider,
+  linkWithPopup,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
@@ -14,12 +15,19 @@ import {
   User,
 } from 'firebase/auth';
 import {
+  collection,
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  onSnapshot,
+  query,
+  runTransaction,
   serverTimestamp,
   setDoc,
+  updateDoc,
+  where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -68,6 +76,8 @@ export interface UserProfile {
   teamPosition?: string;
   authProvider?: AuthProviderType;
   authorizationClaims?: Record<string, boolean>;
+  promotionNoticePending?: boolean;
+  promotedAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -264,6 +274,7 @@ export interface OwnerClaimStatusResponse {
   claimed: boolean;
   callerIsOwner: boolean;
   callerEligible: boolean;
+  emailVerified: boolean;
   secretConfigured: boolean;
   iamReady: boolean;
 }
@@ -353,6 +364,59 @@ export async function signInWithGoogleAccount(): Promise<User> {
     );
   }
   return result.user;
+}
+
+export async function linkOrSignInGoogleForPromotedUser(
+  expectedEmail?: string
+): Promise<User> {
+  const current = auth.currentUser;
+  if (!current) {
+    return signInWithGoogleAccount();
+  }
+
+  const alreadyGoogle = current.providerData.some(
+    (p) => p.providerId === 'google.com'
+  );
+  if (alreadyGoogle && current.emailVerified) {
+    return current;
+  }
+
+  try {
+    const linked = await linkWithPopup(current, googleLoginProvider);
+    await linked.user.reload().catch(() => undefined);
+    if (!linked.user.emailVerified) {
+      throw new Error(
+        'A verified Google email address is required to access the Team Head Portal.'
+      );
+    }
+    return linked.user;
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+
+    if (code === 'auth/provider-already-linked') {
+      await current.reload().catch(() => undefined);
+      return current;
+    }
+
+    if (code === 'auth/credential-already-in-use') {
+      const signedInGoogleUser = await signInWithGoogleAccount();
+      if (
+        expectedEmail &&
+        (signedInGoogleUser.email || '').trim().toLowerCase() !==
+          expectedEmail.trim().toLowerCase()
+      ) {
+        throw new Error(
+          `Please sign in with the Google account matching your profile (${expectedEmail}) so we can verify your promoted account without creating duplicates.`
+        );
+      }
+      return signedInGoogleUser;
+    }
+
+    throw err;
+  }
 }
 
 export async function signInWithEmailPassword(
@@ -457,6 +521,39 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
+}
+
+export function subscribeToUserProfile(
+  uid: string,
+  onProfile: (profile: UserProfile | null) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const path = `users/${uid}`;
+  return onSnapshot(
+    doc(db, 'users', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        setActiveDiagnosticRole('unregistered');
+        onProfile(null);
+        return;
+      }
+      const profile = snap.data() as UserProfile;
+      setActiveDiagnosticRole(profile.role);
+      onProfile(profile);
+    },
+    (error) => {
+      if (onError) {
+        onError(
+          new Error(
+            formatFirestoreErrorMessage(error, {
+              operationType: OperationType.GET,
+              path,
+            })
+          )
+        );
+      }
+    }
+  );
 }
 
 async function createTeamMemberProfileDirect(
@@ -590,131 +687,617 @@ export async function registerWithEmailPassword(
   }
 }
 
-async function parseJsonResponseSafely<T>(res: Response): Promise<T> {
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  if (!contentType.includes('application/json')) {
-    const rawText = await res.text().catch(() => '');
-    const snippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 140);
-    throw new Error(
-      `Server returned an unexpected response (${res.status})${
-        snippet && !snippet.startsWith('<') ? `: ${snippet}` : '.'
-      }`
+const OWNER_ELIGIBLE_FULL_NAME = 'John Lloyd Romero';
+const OWNER_ELIGIBLE_EMAIL = 'johnlloydyesha@gmail.com';
+const DEFAULT_MAX_TEAM_HEADS = 5;
+
+function genGovernanceId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+async function writeGovernanceActivityLog(
+  actor: { uid: string; fullName: string; role: CasAccountRole },
+  input: {
+    action: string;
+    targetType: 'member' | 'settings';
+    targetId: string;
+    targetTitle: string;
+    details: string;
+  }
+): Promise<void> {
+  const id = genGovernanceId('log');
+  await setDoc(doc(db, 'activity_logs', id), {
+    id,
+    actorUid: actor.uid,
+    actorName: actor.fullName.slice(0, 120) || 'Administrator',
+    actorRole: actor.role,
+    action: input.action.slice(0, 120),
+    targetType: input.targetType,
+    targetId: input.targetId.slice(0, 128),
+    targetTitle: input.targetTitle.slice(0, 200),
+    details: input.details.slice(0, 600),
+    createdAt: serverTimestamp(),
+  });
+}
+
+export async function authorizeTeamHeadUser(
+  user: User
+): Promise<TeamHeadAuthorizeResponse> {
+  const existingProfile = await getUserProfile(user.uid);
+  const isVerifiedGoogle =
+    Boolean(user.emailVerified) &&
+    user.providerData.some((p) => p.providerId === 'google.com');
+
+  if (existingProfile) {
+    if (existingProfile.accountStatus === 'Suspended') {
+      return {
+        authorized: false,
+        message:
+          'Your account is currently suspended. Contact the Owner or a Team Head administrator.',
+      };
+    }
+
+    if (isOwnerProfile(existingProfile)) {
+      return {
+        authorized: true,
+        registered: true,
+        profile: existingProfile,
+      };
+    }
+
+    if (existingProfile.role !== 'team_head') {
+      return {
+        authorized: false,
+        message:
+          'Your account is registered as a Team Member and cannot access the Team Head Portal.',
+      };
+    }
+
+    if (!isVerifiedGoogle) {
+      return {
+        authorized: false,
+        message:
+          'Verified Google Sign-In is required for Team Head accounts.',
+      };
+    }
+
+    if (
+      existingProfile.authProvider !== 'google.com' ||
+      existingProfile.promotionNoticePending === true
+    ) {
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          authProvider: 'google.com',
+          promotionNoticePending: false,
+          updatedAt: serverTimestamp(),
+        });
+        const syncedProfile: UserProfile = {
+          ...existingProfile,
+          authProvider: 'google.com',
+          promotionNoticePending: false,
+        };
+        setActiveDiagnosticRole(syncedProfile.role);
+        return {
+          authorized: true,
+          registered: true,
+          profile: syncedProfile,
+        };
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `users/${user.uid}`,
+          existingProfile.role
+        );
+      }
+    }
+
+    setActiveDiagnosticRole(existingProfile.role);
+    return {
+      authorized: true,
+      registered: true,
+      profile: existingProfile,
+    };
+  }
+
+  if (!isVerifiedGoogle) {
+    return {
+      authorized: false,
+      message:
+        'Verified Google Sign-In is required to register or sign in as a Team Head.',
+    };
+  }
+
+  const registrationOpen = await fetchTeamHeadRegistrationStatus();
+  if (!registrationOpen) {
+    return {
+      authorized: false,
+      message:
+        'New Team Head account registration is currently turned off. Existing Team Heads and the Owner can still sign in.',
+    };
+  }
+
+  try {
+    const limitSnap = await getDoc(doc(db, 'system_config', 'team_head_limit'));
+    if (limitSnap.exists()) {
+      const data = limitSnap.data() as {
+        maxTeamHeads?: number;
+        activeTeamHeadCount?: number;
+      };
+      const maxTeamHeads =
+        typeof data.maxTeamHeads === 'number' && data.maxTeamHeads >= 1
+          ? data.maxTeamHeads
+          : DEFAULT_MAX_TEAM_HEADS;
+      const activeTeamHeadCount =
+        typeof data.activeTeamHeadCount === 'number'
+          ? data.activeTeamHeadCount
+          : 0;
+      if (
+        typeof data.activeTeamHeadCount === 'number' &&
+        activeTeamHeadCount >= maxTeamHeads
+      ) {
+        return {
+          authorized: false,
+          message: `Team Head account limit reached (${activeTeamHeadCount}/${maxTeamHeads}). Ask the Owner to increase the Team Head Account Limit or deactivate an existing Team Head account.`,
+        };
+      }
+      return {
+        authorized: true,
+        registered: false,
+        email: (user.email || '').toLowerCase(),
+        uid: user.uid,
+        activeTeamHeadCount,
+        maxTeamHeads,
+      };
+    }
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.GET,
+      'system_config/team_head_limit'
     );
   }
-  return (await res.json()) as T;
-}
 
-async function authorizedApiRequest<T>(
-  user: User,
-  url: string,
-  init: RequestInit = {}
-): Promise<T> {
-  const idToken = await user.getIdToken();
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init.headers || {}),
-    },
-  });
-  const data = await parseJsonResponseSafely<
-    T & { message?: string; error?: string }
-  >(res);
-  if (!res.ok) {
-    throw new Error(data.message || data.error || `Request failed (${res.status}).`);
-  }
-  return data;
-}
-
-export async function fetchVerifiedSession(
-  idToken: string
-): Promise<{ ok: boolean; status: number; data: VerifiedSessionResponse }> {
-  const res = await fetch('/api/auth/session', {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
-  });
-  const data = await parseJsonResponseSafely<VerifiedSessionResponse>(res);
-  return { ok: res.ok, status: res.status, data };
-}
-
-export async function authorizeTeamHeadAccess(
-  idToken: string
-): Promise<{ ok: boolean; status: number; data: TeamHeadAuthorizeResponse }> {
-  const res = await fetch('/api/auth/team-head/authorize', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      'Content-Type': 'application/json',
-    },
-  });
-  const data = await parseJsonResponseSafely<TeamHeadAuthorizeResponse>(res);
-  return { ok: res.ok, status: res.status, data };
+  return {
+    authorized: true,
+    registered: false,
+    email: (user.email || '').toLowerCase(),
+    uid: user.uid,
+    activeTeamHeadCount: 0,
+    maxTeamHeads: DEFAULT_MAX_TEAM_HEADS,
+  };
 }
 
 export async function registerTeamHeadAccount(
   user: User,
   input: RegistrationFormInput
 ): Promise<UserProfile> {
+  const isVerifiedGoogle =
+    Boolean(user.emailVerified) &&
+    user.providerData.some((p) => p.providerId === 'google.com');
+  if (!isVerifiedGoogle) {
+    throw new Error(
+      'Verified Google Sign-In is required for Team Head registration.'
+    );
+  }
+
+  const trimmedName = input.fullName.trim();
+  const trimmedSection = input.section.trim();
+  const trimmedSchoolId = input.schoolId.trim();
+
+  if (trimmedName.length < 2 || trimmedName.length > 120) {
+    throw new Error('Full Name must be between 2 and 120 characters.');
+  }
+  if (input.program !== 'BACOMM' && input.program !== 'BSSW') {
+    throw new Error('Program must be either BACOMM or BSSW.');
+  }
+  if (trimmedSection.length < 1 || trimmedSection.length > 40) {
+    throw new Error('Section must be between 1 and 40 characters.');
+  }
+  if (
+    !SCHOOL_ID_REGEX.test(trimmedSchoolId) ||
+    trimmedSchoolId.length < 2 ||
+    trimmedSchoolId.length > 40
+  ) {
+    throw new Error('School ID must be 2 to 40 letters, numbers, or hyphens.');
+  }
+
   const profilePicture = input.profilePictureFile
     ? await uploadProfilePicture(user.uid, input.profilePictureFile)
     : '';
 
-  const result = await authorizedApiRequest<{
-    ok: boolean;
-    profile: UserProfile;
-  }>(user, '/api/auth/team-head/register', {
-    method: 'POST',
-    body: JSON.stringify({
-      fullName: input.fullName.trim(),
-      program: input.program,
-      section: input.section.trim(),
-      schoolId: input.schoolId.trim(),
-      profilePicture,
-    }),
-  });
+  const userRef = doc(db, 'users', user.uid);
+  const regRef = doc(db, 'platform_settings', 'registration');
+  const limitRef = doc(db, 'system_config', 'team_head_limit');
+  const nowIso = new Date().toISOString();
 
-  await user.getIdToken(true).catch(() => undefined);
-  setActiveDiagnosticRole(result.profile.role);
-  return result.profile;
+  let slotDetails = 'Registered Team Head account';
+
+  const createdProfile: UserProfile = {
+    uid: user.uid,
+    fullName: trimmedName,
+    email: (user.email || '').trim(),
+    program: input.program,
+    section: trimmedSection,
+    profilePicture,
+    schoolId: trimmedSchoolId,
+    role: 'team_head',
+    isOwner: false,
+    isAdmin: true,
+    accountStatus: 'Active',
+    authProvider: 'google.com',
+  };
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const [userSnap, regSnap, limitSnap] = await Promise.all([
+        tx.get(userRef),
+        tx.get(regRef),
+        tx.get(limitRef),
+      ]);
+
+      if (userSnap.exists()) {
+        throw new Error('An account profile already exists for this Google user.');
+      }
+
+      const regOpen =
+        !regSnap.exists() || regSnap.data()?.teamHeadRegistrationOpen !== false;
+      if (!regOpen) {
+        throw new Error(
+          'New Team Head account registration is currently turned off.'
+        );
+      }
+
+      if (limitSnap.exists()) {
+        const limitData = limitSnap.data() as {
+          maxTeamHeads?: number;
+          activeTeamHeadCount?: number;
+        };
+        const maxTeamHeads =
+          typeof limitData.maxTeamHeads === 'number' &&
+          limitData.maxTeamHeads >= 1
+            ? limitData.maxTeamHeads
+            : DEFAULT_MAX_TEAM_HEADS;
+        if (typeof limitData.activeTeamHeadCount === 'number') {
+          if (limitData.activeTeamHeadCount >= maxTeamHeads) {
+            throw new Error(
+              `Team Head account limit reached (${limitData.activeTeamHeadCount}/${maxTeamHeads}). Only the Owner can raise the Team Head limit.`
+            );
+          }
+          const nextCount = limitData.activeTeamHeadCount + 1;
+          tx.update(limitRef, {
+            activeTeamHeadCount: nextCount,
+            updatedAt: serverTimestamp(),
+          });
+          slotDetails = `Slot ${nextCount}/${maxTeamHeads}`;
+        }
+      }
+
+      tx.set(userRef, {
+        ...createdProfile,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    setActiveDiagnosticRole('team_head');
+    await writeGovernanceActivityLog(
+      { uid: user.uid, fullName: trimmedName, role: 'team_head' },
+      {
+        action: 'Registered new Team Head account',
+        targetType: 'member',
+        targetId: user.uid,
+        targetTitle: trimmedName,
+        details: slotDetails,
+      }
+    ).catch(() => undefined);
+
+    return {
+      ...createdProfile,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('already exists') ||
+        error.message.includes('turned off') ||
+        error.message.includes('limit reached'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, `users/${user.uid}`, 'team_head');
+  }
 }
 
 export async function fetchOwnerClaimStatus(
   user: User
 ): Promise<OwnerClaimStatusResponse> {
-  return authorizedApiRequest<OwnerClaimStatusResponse>(
-    user,
-    '/api/owner/claim-status',
-    { method: 'GET' }
-  );
+  const callerProfile = await getUserProfile(user.uid);
+  const callerEmail = (user.email || callerProfile?.email || '')
+    .trim()
+    .toLowerCase();
+  const callerEligible =
+    callerProfile?.fullName?.trim() === OWNER_ELIGIBLE_FULL_NAME &&
+    callerEmail === OWNER_ELIGIBLE_EMAIL;
+  const emailVerified = Boolean(user.emailVerified);
+
+  if (!callerEligible && !isOwnerProfile(callerProfile)) {
+    return {
+      claimed: false,
+      callerIsOwner: false,
+      callerEligible: false,
+      emailVerified,
+      secretConfigured: false,
+      iamReady: true,
+    };
+  }
+
+  try {
+    const ownerSnap = await getDoc(doc(db, 'system_config', 'owner'));
+    const ownerUid = ownerSnap.exists()
+      ? String(ownerSnap.data()?.ownerUid || '')
+      : '';
+    return {
+      claimed: ownerSnap.exists() && Boolean(ownerUid),
+      callerIsOwner:
+        ownerSnap.exists() &&
+        ownerUid === user.uid &&
+        isOwnerProfile(callerProfile),
+      callerEligible,
+      emailVerified,
+      secretConfigured: false,
+      iamReady: true,
+    };
+  } catch (error) {
+    if (!emailVerified && callerEligible) {
+      return {
+        claimed: false,
+        callerIsOwner: false,
+        callerEligible: true,
+        emailVerified: false,
+        secretConfigured: false,
+        iamReady: true,
+      };
+    }
+    handleFirestoreError(
+      error,
+      OperationType.GET,
+      'system_config/owner',
+      callerProfile?.role
+    );
+  }
 }
 
-export async function claimOwnerAccount(
-  user: User,
-  payload: { claimSecret?: string; setupPassphrase?: string }
-): Promise<UserProfile> {
-  const result = await authorizedApiRequest<{
-    ok: boolean;
-    profile: UserProfile;
-  }>(user, '/api/owner/claim', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-  await user.getIdToken(true).catch(() => undefined);
-  setActiveDiagnosticRole(result.profile.role);
-  return result.profile;
+export async function claimOwnerAccount(user: User): Promise<UserProfile> {
+  await user.reload().catch(() => undefined);
+  const currentUser = auth.currentUser || user;
+  const normalizedEmail = (currentUser.email || '').trim().toLowerCase();
+
+  if (normalizedEmail !== OWNER_ELIGIBLE_EMAIL) {
+    throw new Error(
+      'This account is not eligible for the initial Owner claim.'
+    );
+  }
+  if (!currentUser.emailVerified) {
+    throw new Error(
+      'Please verify your identity with Google Sign-In before executing the one-time Owner claim.'
+    );
+  }
+
+  const ownerRef = doc(db, 'system_config', 'owner');
+  const userRef = doc(db, 'users', currentUser.uid);
+
+  let updatedProfile: UserProfile | null = null;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const [ownerSnap, userSnap] = await Promise.all([
+        tx.get(ownerRef),
+        tx.get(userRef),
+      ]);
+
+      if (ownerSnap.exists()) {
+        throw new Error(
+          'Owner privileges have already been permanently claimed and locked.'
+        );
+      }
+      if (!userSnap.exists()) {
+        throw new Error(
+          'Complete your account profile registration before claiming Owner privileges.'
+        );
+      }
+
+      const userData = userSnap.data() as UserProfile;
+      if ((userData.fullName || '').trim() !== OWNER_ELIGIBLE_FULL_NAME) {
+        throw new Error(
+          'This account is not eligible for the initial Owner claim.'
+        );
+      }
+      if (userData.accountStatus === 'Suspended') {
+        throw new Error('A suspended account cannot claim Owner privileges.');
+      }
+
+      tx.set(ownerRef, {
+        ownerUid: currentUser.uid,
+        ownerFullName: OWNER_ELIGIBLE_FULL_NAME,
+        claimed: true,
+        claimedAt: serverTimestamp(),
+      });
+
+      tx.update(userRef, {
+        role: 'owner',
+        isOwner: true,
+        isAdmin: true,
+        accountStatus: 'Active',
+        authorizationClaims: {
+          owner: true,
+          admin: true,
+        },
+        updatedAt: serverTimestamp(),
+      });
+
+      updatedProfile = {
+        ...userData,
+        uid: currentUser.uid,
+        role: 'owner',
+        isOwner: true,
+        isAdmin: true,
+        accountStatus: 'Active',
+        authorizationClaims: { owner: true, admin: true },
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    if (!updatedProfile) {
+      throw new Error('Unable to complete Owner claim.');
+    }
+
+    setActiveDiagnosticRole('owner');
+
+    // Sync Team Head limit singleton and audit log now that Owner role is active
+    try {
+      const [limitSnap, headsSnap] = await Promise.all([
+        getDoc(doc(db, 'system_config', 'team_head_limit')),
+        getDocs(
+          query(collection(db, 'users'), where('role', '==', 'team_head'))
+        ),
+      ]);
+      const activeHeadCount = headsSnap.docs.filter(
+        (d) => (d.data() as UserProfile).accountStatus !== 'Suspended'
+      ).length;
+      const existingMax = limitSnap.exists()
+        ? Number((limitSnap.data() as { maxTeamHeads?: number }).maxTeamHeads)
+        : 0;
+      const nextMax =
+        Number.isInteger(existingMax) && existingMax >= 1
+          ? existingMax
+          : Math.max(DEFAULT_MAX_TEAM_HEADS, activeHeadCount);
+
+      await setDoc(doc(db, 'system_config', 'team_head_limit'), {
+        maxTeamHeads: nextMax,
+        activeTeamHeadCount: activeHeadCount,
+        updatedByUid: currentUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking limit initialization; Owner Governance view can initialize/save anytime
+    }
+
+    await writeGovernanceActivityLog(
+      {
+        uid: currentUser.uid,
+        fullName: OWNER_ELIGIBLE_FULL_NAME,
+        role: 'owner',
+      },
+      {
+        action: 'Claimed permanent Owner / Super Admin identity',
+        targetType: 'member',
+        targetId: currentUser.uid,
+        targetTitle: OWNER_ELIGIBLE_FULL_NAME,
+        details: 'Bound Owner role permanently to verified Firebase UID.',
+      }
+    ).catch(() => undefined);
+
+    return updatedProfile;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      !error.message.includes('Missing or insufficient permissions') &&
+      !error.message.includes('permission-denied')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      'system_config/owner',
+      'team_member'
+    );
+  }
 }
 
 export async function fetchOwnerAdminOverview(
   user: User
 ): Promise<OwnerAdminOverviewResponse> {
-  return authorizedApiRequest<OwnerAdminOverviewResponse>(
-    user,
-    '/api/admin/overview',
-    { method: 'GET' }
-  );
+  try {
+    const [limitSnap, ownerSnap, usersSnap] = await Promise.all([
+      getDoc(doc(db, 'system_config', 'team_head_limit')),
+      getDoc(doc(db, 'system_config', 'owner')),
+      getDocs(collection(db, 'users')),
+    ]);
+
+    const users = usersSnap.docs
+      .map((d) => ({ ...(d.data() as UserProfile), uid: d.id }))
+      .sort((a, b) => a.fullName.localeCompare(b.fullName));
+
+    const headUsers = users.filter((u) => u.role === 'team_head');
+    const totalTeamHeadCount = headUsers.length;
+    const activeTeamHeadCount = headUsers.filter(
+      (u) => u.accountStatus !== 'Suspended'
+    ).length;
+
+    const rawMax = limitSnap.exists()
+      ? (limitSnap.data() as { maxTeamHeads?: unknown }).maxTeamHeads
+      : undefined;
+    const maxTeamHeads =
+      typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax >= 1
+        ? rawMax
+        : DEFAULT_MAX_TEAM_HEADS;
+
+    // Keep cached activeTeamHeadCount synchronized for Team Head registration gate
+    const recordedCount = limitSnap.exists()
+      ? (limitSnap.data() as { activeTeamHeadCount?: unknown }).activeTeamHeadCount
+      : undefined;
+    if (!limitSnap.exists() || recordedCount !== activeTeamHeadCount) {
+      await setDoc(doc(db, 'system_config', 'team_head_limit'), {
+        maxTeamHeads,
+        activeTeamHeadCount,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
+
+    const ownerDoc = ownerSnap.exists()
+      ? (ownerSnap.data() as {
+          ownerUid?: string;
+          ownerFullName?: string;
+          claimedAt?: unknown;
+        })
+      : null;
+    const ownerProfileRow = users.find((u) => u.uid === ownerDoc?.ownerUid);
+
+    const rawClaimedAt = ownerDoc?.claimedAt;
+    const claimedAtStr =
+      rawClaimedAt &&
+      typeof rawClaimedAt === 'object' &&
+      'toDate' in rawClaimedAt &&
+      typeof (rawClaimedAt as { toDate?: unknown }).toDate === 'function'
+        ? (rawClaimedAt as { toDate: () => Date }).toDate().toISOString()
+        : typeof rawClaimedAt === 'string'
+        ? rawClaimedAt
+        : '';
+
+    return {
+      maxTeamHeads,
+      activeTeamHeadCount,
+      totalTeamHeadCount,
+      overLimit: activeTeamHeadCount > maxTeamHeads,
+      ownerConfig: ownerDoc
+        ? {
+            ownerUid: String(ownerDoc.ownerUid || ''),
+            ownerEmail: ownerProfileRow?.email || user.email || '',
+            ownerName: String(
+              ownerDoc.ownerFullName || OWNER_ELIGIBLE_FULL_NAME
+            ),
+            claimedAt: claimedAtStr,
+          }
+        : null,
+      users,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'users', 'owner');
+  }
 }
 
 export async function updateTeamHeadLimit(
@@ -727,10 +1310,75 @@ export async function updateTeamHeadLimit(
   overLimit: boolean;
   warning: string | null;
 }> {
-  return authorizedApiRequest(user, '/api/admin/team-head-limit', {
-    method: 'PUT',
-    body: JSON.stringify({ maxTeamHeads }),
-  });
+  if (!Number.isInteger(maxTeamHeads) || maxTeamHeads < 1 || maxTeamHeads > 100) {
+    throw new Error(
+      'Team Head account limit must be a positive whole integer between 1 and 100.'
+    );
+  }
+
+  try {
+    const [ownerProfile, headsSnap] = await Promise.all([
+      getUserProfile(user.uid),
+      getDocs(query(collection(db, 'users'), where('role', '==', 'team_head'))),
+    ]);
+    if (!isOwnerProfile(ownerProfile)) {
+      throw new Error(
+        'Only the verified CAS Content Hub Owner may update the Team Head limit.'
+      );
+    }
+
+    const activeTeamHeadCount = headsSnap.docs.filter(
+      (d) => (d.data() as UserProfile).accountStatus !== 'Suspended'
+    ).length;
+
+    await setDoc(doc(db, 'system_config', 'team_head_limit'), {
+      maxTeamHeads,
+      activeTeamHeadCount,
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+
+    await writeGovernanceActivityLog(
+      {
+        uid: user.uid,
+        fullName: ownerProfile!.fullName,
+        role: 'owner',
+      },
+      {
+        action: 'Updated Team Head account limit',
+        targetType: 'settings',
+        targetId: 'team_head_limit',
+        targetTitle: `Max Team Heads: ${maxTeamHeads}`,
+        details: `Active Team Heads: ${activeTeamHeadCount}/${maxTeamHeads}`,
+      }
+    ).catch(() => undefined);
+
+    const overLimit = activeTeamHeadCount > maxTeamHeads;
+    return {
+      ok: true,
+      maxTeamHeads,
+      activeTeamHeadCount,
+      overLimit,
+      warning: overLimit
+        ? `Current active Team Heads (${activeTeamHeadCount}) exceed the new limit (${maxTeamHeads}). Existing Team Head accounts were preserved, and new Team Head additions or promotions are blocked until slots open.`
+        : null,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      !error.message.startsWith('{') &&
+      !error.message.includes('Missing or insufficient permissions') &&
+      !error.message.includes('permission-denied')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      'system_config/team_head_limit',
+      'owner'
+    );
+  }
 }
 
 export async function updateUserRoleAsOwner(
@@ -738,14 +1386,289 @@ export async function updateUserRoleAsOwner(
   targetUid: string,
   role: 'team_head' | 'team_member'
 ): Promise<UserProfile> {
-  const res = await authorizedApiRequest<{
-    ok: boolean;
-    profile: UserProfile;
-  }>(user, `/api/admin/users/${encodeURIComponent(targetUid)}/role`, {
-    method: 'POST',
-    body: JSON.stringify({ role }),
-  });
-  return res.profile;
+  try {
+    const [ownerProfile, headsSnap] = await Promise.all([
+      getUserProfile(user.uid),
+      getDocs(query(collection(db, 'users'), where('role', '==', 'team_head'))),
+    ]);
+    if (!isOwnerProfile(ownerProfile)) {
+      throw new Error(
+        'Only the verified CAS Content Hub Owner may modify user roles.'
+      );
+    }
+
+    const activeHeadUids = new Set(
+      headsSnap.docs
+        .filter((d) => (d.data() as UserProfile).accountStatus !== 'Suspended')
+        .map((d) => d.id)
+    );
+
+    const targetRef = doc(db, 'users', targetUid);
+    const ownerConfigRef = doc(db, 'system_config', 'owner');
+    const limitRef = doc(db, 'system_config', 'team_head_limit');
+
+    let updatedProfile: UserProfile | null = null;
+    let promotedNow = false;
+
+    await runTransaction(db, async (tx) => {
+      const [targetSnap, ownerConfigSnap, limitSnap] = await Promise.all([
+        tx.get(targetRef),
+        tx.get(ownerConfigRef),
+        tx.get(limitRef),
+      ]);
+
+      if (!targetSnap.exists()) {
+        throw new Error('Target user profile not found.');
+      }
+
+      const targetData = targetSnap.data() as UserProfile;
+      if (
+        targetData.role === 'owner' ||
+        targetData.isOwner === true ||
+        (ownerConfigSnap.exists() && ownerConfigSnap.data()?.ownerUid === targetUid)
+      ) {
+        throw new Error(
+          'The Owner account role cannot be modified or downgraded.'
+        );
+      }
+
+      const rawMax = limitSnap.exists()
+        ? (limitSnap.data() as { maxTeamHeads?: unknown }).maxTeamHeads
+        : undefined;
+      const maxTeamHeads =
+        typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax >= 1
+          ? rawMax
+          : DEFAULT_MAX_TEAM_HEADS;
+
+      const isCurrentlyActiveHead =
+        targetData.role === 'team_head' &&
+        targetData.accountStatus !== 'Suspended';
+      if (isCurrentlyActiveHead) {
+        activeHeadUids.add(targetUid);
+      } else {
+        activeHeadUids.delete(targetUid);
+      }
+
+      const currentActiveHeadCount = activeHeadUids.size;
+      const targetActiveAfter =
+        role === 'team_head' && targetData.accountStatus !== 'Suspended';
+
+      if (
+        role === 'team_head' &&
+        targetData.role !== 'team_head' &&
+        targetData.accountStatus !== 'Suspended' &&
+        currentActiveHeadCount >= maxTeamHeads
+      ) {
+        throw new Error(
+          `Cannot assign Team Head role: active Team Head limit (${currentActiveHeadCount}/${maxTeamHeads}) has been reached.`
+        );
+      }
+
+      const nextActiveCount =
+        currentActiveHeadCount +
+        (targetActiveAfter && !isCurrentlyActiveHead ? 1 : 0) -
+        (!targetActiveAfter && isCurrentlyActiveHead ? 1 : 0);
+
+      promotedNow = role === 'team_head' && targetData.role !== 'team_head';
+      const nextClaims: Record<string, boolean> =
+        role === 'team_head' ? { teamHead: true } : {};
+
+      const rolePatch: Record<string, unknown> = {
+        role,
+        isOwner: false,
+        isAdmin: role === 'team_head',
+        authorizationClaims: nextClaims,
+        promotionNoticePending: promotedNow ? true : false,
+        updatedAt: serverTimestamp(),
+      };
+      if (promotedNow) {
+        rolePatch.promotedAt = serverTimestamp();
+      }
+
+      tx.update(targetRef, rolePatch);
+      tx.set(limitRef, {
+        maxTeamHeads,
+        activeTeamHeadCount: Math.max(0, nextActiveCount),
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+
+      updatedProfile = {
+        ...targetData,
+        uid: targetUid,
+        role,
+        isOwner: false,
+        isAdmin: role === 'team_head',
+        authorizationClaims: nextClaims,
+        promotionNoticePending: promotedNow ? true : false,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    if (!updatedProfile) {
+      throw new Error('Unable to update user role.');
+    }
+
+    await writeGovernanceActivityLog(
+      {
+        uid: user.uid,
+        fullName: ownerProfile!.fullName,
+        role: 'owner',
+      },
+      {
+        action:
+          role === 'team_head'
+            ? 'Assigned Team Head role'
+            : 'Changed role to Team Member',
+        targetType: 'member',
+        targetId: targetUid,
+        targetTitle: (updatedProfile as UserProfile).fullName || targetUid,
+        details: `Role updated to ${role}`,
+      }
+    ).catch(() => undefined);
+
+    return updatedProfile;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      !error.message.startsWith('{') &&
+      !error.message.includes('Missing or insufficient permissions') &&
+      !error.message.includes('permission-denied')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `users/${targetUid}`,
+      'owner'
+    );
+  }
+}
+
+export async function deleteUserAccountAsOwner(
+  user: User,
+  targetUid: string
+): Promise<{ ok: boolean; deletedUid: string; fullName: string; email: string }> {
+  if (targetUid === user.uid) {
+    throw new Error('You cannot delete your own Owner account.');
+  }
+
+  try {
+    const [ownerProfile, headsSnap] = await Promise.all([
+      getUserProfile(user.uid),
+      getDocs(query(collection(db, 'users'), where('role', '==', 'team_head'))),
+    ]);
+    if (!isOwnerProfile(ownerProfile)) {
+      throw new Error(
+        'Only the verified CAS Content Hub Owner may delete user accounts.'
+      );
+    }
+
+    const activeHeadUids = new Set(
+      headsSnap.docs
+        .filter((d) => (d.data() as UserProfile).accountStatus !== 'Suspended')
+        .map((d) => d.id)
+    );
+
+    const targetRef = doc(db, 'users', targetUid);
+    const ownerConfigRef = doc(db, 'system_config', 'owner');
+    const drivePrefRef = doc(db, 'users', targetUid, 'preferences', 'drive');
+    const limitRef = doc(db, 'system_config', 'team_head_limit');
+
+    let deletedInfo: { fullName: string; email: string } | null = null;
+
+    await runTransaction(db, async (tx) => {
+      const [targetSnap, ownerConfigSnap, drivePrefSnap, limitSnap] =
+        await Promise.all([
+          tx.get(targetRef),
+          tx.get(ownerConfigRef),
+          tx.get(drivePrefRef),
+          tx.get(limitRef),
+        ]);
+
+      if (!targetSnap.exists()) {
+        throw new Error('Target user profile not found.');
+      }
+
+      const targetData = targetSnap.data() as UserProfile;
+      if (
+        targetData.role === 'owner' ||
+        targetData.isOwner === true ||
+        (ownerConfigSnap.exists() && ownerConfigSnap.data()?.ownerUid === targetUid)
+      ) {
+        throw new Error('The Owner account cannot be deleted.');
+      }
+
+      if (drivePrefSnap.exists()) {
+        tx.delete(drivePrefRef);
+      }
+      tx.delete(targetRef);
+
+      if (limitSnap.exists()) {
+        const rawMax = (limitSnap.data() as { maxTeamHeads?: unknown })
+          .maxTeamHeads;
+        const maxTeamHeads =
+          typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax >= 1
+            ? rawMax
+            : DEFAULT_MAX_TEAM_HEADS;
+        activeHeadUids.delete(targetUid);
+        tx.set(limitRef, {
+          maxTeamHeads,
+          activeTeamHeadCount: activeHeadUids.size,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      deletedInfo = {
+        fullName: targetData.fullName || targetUid,
+        email: targetData.email || '',
+      };
+    });
+
+    if (!deletedInfo) {
+      throw new Error('Unable to delete user account.');
+    }
+    const confirmedDeleted = deletedInfo as { fullName: string; email: string };
+
+    await writeGovernanceActivityLog(
+      {
+        uid: user.uid,
+        fullName: ownerProfile!.fullName,
+        role: 'owner',
+      },
+      {
+        action: 'Deleted user account',
+        targetType: 'member',
+        targetId: targetUid,
+        targetTitle: confirmedDeleted.fullName,
+        details: `Removed account (${confirmedDeleted.email}) while preserving shared team content, tasks, ideas, and calendar records.`,
+      }
+    ).catch(() => undefined);
+
+    return {
+      ok: true,
+      deletedUid: targetUid,
+      fullName: confirmedDeleted.fullName,
+      email: confirmedDeleted.email,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      !error.message.startsWith('{') &&
+      !error.message.includes('Missing or insufficient permissions') &&
+      !error.message.includes('permission-denied')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(
+      error,
+      OperationType.DELETE,
+      `users/${targetUid}`,
+      'owner'
+    );
+  }
 }
 
 export async function updateUserStatusAdmin(
@@ -753,14 +1676,158 @@ export async function updateUserStatusAdmin(
   targetUid: string,
   accountStatus: 'Active' | 'Suspended'
 ): Promise<UserProfile> {
-  const res = await authorizedApiRequest<{
-    ok: boolean;
-    profile: UserProfile;
-  }>(user, `/api/admin/users/${encodeURIComponent(targetUid)}/status`, {
-    method: 'POST',
-    body: JSON.stringify({ accountStatus }),
-  });
-  return res.profile;
+  if (targetUid === user.uid) {
+    throw new Error('You cannot disable or suspend your own active account.');
+  }
+
+  try {
+    const actorProfile = await getUserProfile(user.uid);
+    if (!actorProfile || actorProfile.accountStatus === 'Suspended') {
+      throw new Error('Active administrator profile required.');
+    }
+
+    const actorIsOwner = isOwnerProfile(actorProfile);
+    const actorIsHead = actorProfile.role === 'team_head' && user.emailVerified;
+    if (!actorIsOwner && !actorIsHead) {
+      throw new Error(
+        'Only the Owner or an active Team Head may update user account status.'
+      );
+    }
+
+    const activeHeadUids = new Set<string>();
+    if (actorIsOwner) {
+      const headsSnap = await getDocs(
+        query(collection(db, 'users'), where('role', '==', 'team_head'))
+      );
+      headsSnap.docs.forEach((d) => {
+        if ((d.data() as UserProfile).accountStatus !== 'Suspended') {
+          activeHeadUids.add(d.id);
+        }
+      });
+    }
+
+    const targetRef = doc(db, 'users', targetUid);
+    const ownerConfigRef = doc(db, 'system_config', 'owner');
+    const limitRef = doc(db, 'system_config', 'team_head_limit');
+
+    let updatedProfile: UserProfile | null = null;
+
+    await runTransaction(db, async (tx) => {
+      const [targetSnap, ownerConfigSnap, limitSnap] = await Promise.all([
+        tx.get(targetRef),
+        actorIsOwner ? tx.get(ownerConfigRef) : Promise.resolve(null),
+        actorIsOwner ? tx.get(limitRef) : Promise.resolve(null),
+      ]);
+
+      if (!targetSnap.exists()) {
+        throw new Error('Target user profile not found.');
+      }
+
+      const targetData = targetSnap.data() as UserProfile;
+      if (
+        targetData.role === 'owner' ||
+        targetData.isOwner === true ||
+        (ownerConfigSnap &&
+          ownerConfigSnap.exists() &&
+          ownerConfigSnap.data()?.ownerUid === targetUid)
+      ) {
+        throw new Error(
+          'The Owner account status cannot be modified or suspended.'
+        );
+      }
+
+      if (!actorIsOwner && targetData.role !== 'team_member') {
+        throw new Error(
+          'Only the Owner may disable or reactivate Team Head accounts.'
+        );
+      }
+
+      if (actorIsOwner && targetData.role === 'team_head') {
+        const rawMax =
+          limitSnap && limitSnap.exists()
+            ? (limitSnap.data() as { maxTeamHeads?: unknown }).maxTeamHeads
+            : undefined;
+        const maxTeamHeads =
+          typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax >= 1
+            ? rawMax
+            : DEFAULT_MAX_TEAM_HEADS;
+
+        if (
+          targetData.accountStatus === 'Suspended' &&
+          accountStatus === 'Active' &&
+          activeHeadUids.size >= maxTeamHeads
+        ) {
+          throw new Error(
+            `Cannot reactivate Team Head account: active Team Head limit (${activeHeadUids.size}/${maxTeamHeads}) has been reached.`
+          );
+        }
+
+        if (accountStatus === 'Active') {
+          activeHeadUids.add(targetUid);
+        } else {
+          activeHeadUids.delete(targetUid);
+        }
+
+        tx.set(limitRef, {
+          maxTeamHeads,
+          activeTeamHeadCount: activeHeadUids.size,
+          updatedByUid: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.update(targetRef, {
+        accountStatus,
+        updatedAt: serverTimestamp(),
+      });
+
+      updatedProfile = {
+        ...targetData,
+        uid: targetUid,
+        accountStatus,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    if (!updatedProfile) {
+      throw new Error('Unable to update user account status.');
+    }
+
+    await writeGovernanceActivityLog(
+      {
+        uid: user.uid,
+        fullName: actorProfile.fullName,
+        role: actorProfile.role,
+      },
+      {
+        action:
+          accountStatus === 'Suspended'
+            ? 'Disabled user account'
+            : 'Reactivated user account',
+        targetType: 'member',
+        targetId: targetUid,
+        targetTitle: (updatedProfile as UserProfile).fullName || targetUid,
+        details: `Account status set to ${accountStatus}`,
+      }
+    ).catch(() => undefined);
+
+    return updatedProfile;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      !error.message.startsWith('{') &&
+      !error.message.includes('Missing or insufficient permissions') &&
+      !error.message.includes('permission-denied')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `users/${targetUid}`,
+      'owner'
+    );
+  }
 }
 
 export async function fetchTeamHeadRegistrationStatus(): Promise<boolean> {

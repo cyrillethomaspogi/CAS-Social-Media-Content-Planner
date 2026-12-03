@@ -76,6 +76,15 @@
           "type": "object",
           "description": "Server-managed authorization claim metadata."
         },
+        "promotionNoticePending": {
+          "type": "boolean",
+          "description": "Server-managed flag indicating a promoted Team Head should be prompted to sign in with Google."
+        },
+        "promotedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-managed timestamp when Team Head role was granted."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -192,6 +201,7 @@
         "googleDocUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
         "googleDocTitle": { "type": "string", "minLength": 0, "maxLength": 200 },
         "driveFolderId": { "type": "string", "minLength": 0, "maxLength": 256 },
+        "driveFolderUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
         "driveAssets": { "type": "array" },
         "archived": { "type": "boolean" },
         "archivedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
@@ -444,7 +454,7 @@
     },
     "OwnerConfigDoc": {
       "title": "OwnerConfigDoc",
-      "description": "Protected server-managed singleton binding the Owner role to the claimed Firebase UID.",
+      "description": "Protected singleton binding the Owner role permanently to the claimed Firebase UID.",
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -460,6 +470,7 @@
       "type": "object",
       "properties": {
         "maxTeamHeads": { "type": "integer", "minimum": 1 },
+        "activeTeamHeadCount": { "type": "integer", "minimum": 0 },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

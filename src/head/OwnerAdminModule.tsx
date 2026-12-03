@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Crown,
+  Edit3,
+  ExternalLink,
   Loader2,
   Lock,
   RefreshCw,
@@ -10,12 +14,14 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  UserCheck,
+  Trash2,
   UserMinus,
   Users,
+  X,
 } from 'lucide-react';
 import {
   auth,
+  deleteUserAccountAsOwner,
   fetchOwnerAdminOverview,
   OwnerAdminOverviewResponse,
   updateTeamHeadLimit,
@@ -51,6 +57,22 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
   const [roleFilter, setRoleFilter] = useState<
     'all' | 'team_head' | 'team_member' | 'owner'
   >('all');
+
+  // Edit Role modal state
+  const [editRoleTarget, setEditRoleTarget] = useState<UserProfile | null>(
+    null
+  );
+  const [editRoleSelection, setEditRoleSelection] = useState<
+    'team_member' | 'team_head'
+  >('team_member');
+
+  // Option A: Share Google Sign-In Link modal after promotion
+  const [promotedShareTarget, setPromotedShareTarget] =
+    useState<UserProfile | null>(null);
+  const [copiedPortalLink, setCopiedPortalLink] = useState(false);
+
+  // Delete Account modal state
+  const [deleteTarget, setDeleteTarget] = useState<UserProfile | null>(null);
 
   const loadOverview = useCallback(async () => {
     const user = auth.currentUser;
@@ -114,24 +136,50 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
     }
   };
 
-  const handleChangeRole = async (
-    target: UserProfile,
-    nextRole: 'team_head' | 'team_member'
-  ) => {
+  const openEditRoleModal = (target: UserProfile) => {
+    setActionError(null);
+    setActionNotice(null);
+    setActionWarning(null);
+    setEditRoleTarget(target);
+    setEditRoleSelection(
+      target.role === 'team_head' ? 'team_head' : 'team_member'
+    );
+  };
+
+  const handleConfirmEditRole = async (e: React.FormEvent) => {
+    e.preventDefault();
     const user = auth.currentUser;
-    if (!user) return;
+    if (!user || !editRoleTarget) return;
+
+    if (editRoleSelection === editRoleTarget.role) {
+      setEditRoleTarget(null);
+      return;
+    }
 
     setActionError(null);
     setActionNotice(null);
     setActionWarning(null);
-    setBusyUid(target.uid);
+    setBusyUid(editRoleTarget.uid);
     try {
-      await updateUserRoleAsOwner(user, target.uid, nextRole);
-      setActionNotice(
-        `${target.fullName} is now assigned the ${
-          nextRole === 'team_head' ? 'Team Head' : 'Team Member'
-        } role.`
+      const updated = await updateUserRoleAsOwner(
+        user,
+        editRoleTarget.uid,
+        editRoleSelection
       );
+      const targetSnapshot = editRoleTarget;
+      setEditRoleTarget(null);
+
+      if (editRoleSelection === 'team_head') {
+        setActionNotice(
+          `${targetSnapshot.fullName} has been promoted to Team Head. Share the Team Head Google Sign-In link or have them sign in to their account to complete Google verification.`
+        );
+        setCopiedPortalLink(false);
+        setPromotedShareTarget(updated);
+      } else {
+        setActionNotice(
+          `${targetSnapshot.fullName} has been reverted to Team Member. Their profile and content records remain intact.`
+        );
+      }
       await loadOverview();
     } catch (err: unknown) {
       setActionError(
@@ -139,6 +187,40 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
       );
     } finally {
       setBusyUid(null);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    const user = auth.currentUser;
+    if (!user || !deleteTarget) return;
+
+    setActionError(null);
+    setActionNotice(null);
+    setActionWarning(null);
+    setBusyUid(deleteTarget.uid);
+    try {
+      const res = await deleteUserAccountAsOwner(user, deleteTarget.uid);
+      setDeleteTarget(null);
+      setActionNotice(
+        `Account for ${res.fullName} (${res.email}) has been deleted. Shared content, tasks, ideas, calendar activities, and historical records were preserved.`
+      );
+      await loadOverview();
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error ? err.message : 'Unable to delete user account.'
+      );
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const handleCopyTeamHeadLink = async (textToCopy: string) => {
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedPortalLink(true);
+      setTimeout(() => setCopiedPortalLink(false), 2500);
+    } catch {
+      setActionError('Unable to copy link to clipboard.');
     }
   };
 
@@ -390,7 +472,7 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                   Account Roles &amp; Team Head Access
                 </h2>
                 <p className="text-xs text-[#5B665F]">
-                  Promote verified Google accounts to Team Head (within the configured limit), revert Team Heads to Team Member, or disable/reactivate access.
+                  Edit user roles between Team Member and Team Head (within the configured limit), disable/reactivate access, or remove accounts while preserving team records.
                 </p>
               </div>
 
@@ -506,34 +588,15 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                               </span>
                             ) : (
                               <div className="inline-flex flex-wrap items-center justify-end gap-2">
-                                {u.role === 'team_head' ? (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() =>
-                                      void handleChangeRole(u, 'team_member')
-                                    }
-                                    className="rounded border border-[#D5D4CB] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141D17] hover:bg-[#F3F2EC] disabled:opacity-50"
-                                  >
-                                    Remove Team Head
-                                  </button>
-                                ) : u.authProvider === 'google.com' ? (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() =>
-                                      void handleChangeRole(u, 'team_head')
-                                    }
-                                    className="inline-flex items-center gap-1 rounded border border-[#0F401D] bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F401D] hover:bg-[#F2F7F3] disabled:opacity-50"
-                                  >
-                                    <UserCheck className="h-3 w-3" />
-                                    <span>Assign Team Head</span>
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] text-[#5B665F]">
-                                    Google Sign-In required for Team Head
-                                  </span>
-                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => openEditRoleModal(u)}
+                                  className="inline-flex items-center gap-1 rounded border border-[#0F401D] bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F401D] hover:bg-[#F2F7F3] disabled:opacity-50"
+                                >
+                                  <Edit3 className="h-3 w-3" />
+                                  <span>Edit Role</span>
+                                </button>
 
                                 <button
                                   type="button"
@@ -547,13 +610,26 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                                   className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium disabled:opacity-50 ${
                                     isSuspended
                                       ? 'border-[#C7DEC9] bg-[#F2F7F3] text-[#0F401D] hover:bg-[#E6ECE5]'
-                                      : 'border-[#E6C4C8] bg-[#FDF4F4] text-[#6B1422] hover:bg-[#FAE8E8]'
+                                      : 'border-[#E7D8B0] bg-[#FCF7E8] text-[#6F4D02] hover:bg-[#F6EAC7]'
                                   }`}
                                 >
                                   <UserMinus className="h-3 w-3" />
                                   <span>
                                     {isSuspended ? 'Reactivate' : 'Disable'}
                                   </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setActionError(null);
+                                    setDeleteTarget(u);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded border border-[#E6C4C8] bg-[#FDF4F4] px-2.5 py-1 text-[11px] font-medium text-[#6B1422] hover:bg-[#FAE8E8] disabled:opacity-50"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  <span>Delete Account</span>
                                 </button>
                               </div>
                             )}
@@ -568,6 +644,302 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
           </section>
         </>
       ) : null}
+
+      {/* Edit User Role Modal */}
+      {editRoleTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#141D17]/50 px-4 py-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-role-modal-title"
+        >
+          <div className="w-full max-w-md rounded-lg border border-[#E4E2D8] bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3
+                  id="edit-role-modal-title"
+                  className="font-editorial text-xl font-semibold text-[#141D17]"
+                >
+                  Edit User Role
+                </h3>
+                <p className="mt-0.5 text-xs text-[#5B665F]">
+                  {editRoleTarget.fullName} · {editRoleTarget.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busyUid === editRoleTarget.uid}
+                onClick={() => setEditRoleTarget(null)}
+                aria-label="Close edit role dialog"
+                className="rounded-md p-1.5 text-[#5B665F] hover:bg-[#FAF9F5]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmEditRole} className="mt-5 space-y-4">
+              <div className="space-y-2.5">
+                <label
+                  className={`flex cursor-pointer items-start gap-3 rounded-md border p-3.5 transition-colors ${
+                    editRoleSelection === 'team_member'
+                      ? 'border-[#0F401D] bg-[#F2F7F3]'
+                      : 'border-[#E4E2D8] bg-[#FAF9F5]'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="user-role"
+                    value="team_member"
+                    checked={editRoleSelection === 'team_member'}
+                    onChange={() => setEditRoleSelection('team_member')}
+                    className="mt-0.5 accent-[#0F401D]"
+                  />
+                  <div>
+                    <p className="text-xs font-semibold text-[#141D17]">
+                      Team Member
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-[#424E46]">
+                      Standard CAS member workspace access. Preserves existing profile and content records when reverting a Team Head.
+                    </p>
+                  </div>
+                </label>
+
+                <label
+                  className={`flex cursor-pointer items-start gap-3 rounded-md border p-3.5 transition-colors ${
+                    editRoleSelection === 'team_head'
+                      ? 'border-[#6B1422] bg-[#FDF4F4]'
+                      : 'border-[#E4E2D8] bg-[#FAF9F5]'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="user-role"
+                    value="team_head"
+                    checked={editRoleSelection === 'team_head'}
+                    onChange={() => setEditRoleSelection('team_head')}
+                    className="mt-0.5 accent-[#6B1422]"
+                  />
+                  <div>
+                    <p className="text-xs font-semibold text-[#141D17]">
+                      Team Head
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-[#424E46]">
+                      Grants Team Head Portal access (uses 1 slot of{' '}
+                      {overview?.activeTeamHeadCount ?? 0}/
+                      {overview?.maxTeamHeads ?? 5} active limit). User will sign in with Google to enter the Team Head Portal.
+                    </p>
+                  </div>
+                </label>
+              </div>
+
+              {actionError && (
+                <div className="rounded-md border border-[#E6C4C8] bg-[#FDF4F4] px-3 py-2 text-xs text-[#6B1422]">
+                  {actionError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2.5 border-t border-[#ECEAE2] pt-4">
+                <button
+                  type="button"
+                  disabled={busyUid === editRoleTarget.uid}
+                  onClick={() => setEditRoleTarget(null)}
+                  className="rounded-md border border-[#D5D4CB] bg-white px-4 py-2 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyUid === editRoleTarget.uid}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-[#0F401D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0A2E14] disabled:opacity-60"
+                >
+                  {busyUid === editRoleTarget.uid && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  <span>Save Role</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Option A: Share Team Head Google Sign-In Link After Promotion */}
+      {promotedShareTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#141D17]/50 px-4 py-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="promoted-share-title"
+        >
+          <div className="w-full max-w-lg rounded-lg border border-[#E4E2D8] bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-[#C7DEC9] bg-[#F2F7F3] text-[#0F401D]">
+                  <CheckCircle2 className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3
+                    id="promoted-share-title"
+                    className="font-editorial text-xl font-semibold text-[#141D17]"
+                  >
+                    Team Head Access Granted
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[#424E46]">
+                    <strong>{promotedShareTarget.fullName}</strong> (
+                    {promotedShareTarget.email}) has been promoted to Team Head.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPromotedShareTarget(null)}
+                aria-label="Close confirmation"
+                className="rounded-md p-1.5 text-[#5B665F] hover:bg-[#FAF9F5]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-md border border-[#E7D8B0] bg-[#FCF7E8] px-4 py-3 text-xs leading-relaxed text-[#6F4D02]">
+              Share the Team Head Google Sign-In link below via Messenger or the team group chat (GC). If they open their existing login access, CAS Content Hub will also automatically prompt them to sign in with Google.
+            </div>
+
+            <div className="mt-4 space-y-2">
+              <label className="block text-xs font-medium text-[#141D17]">
+                Team Head Google Sign-In Link
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="text"
+                  readOnly
+                  value={`${window.location.origin}/teamhead`}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="flex-1 rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2 font-mono text-xs text-[#141D17]"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopyTeamHeadLink(
+                      `${window.location.origin}/teamhead`
+                    )
+                  }
+                  className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[#0F401D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0A2E14]"
+                >
+                  {copiedPortalLink ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Copied Link!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copy Link</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-between border-t border-[#ECEAE2] pt-4">
+              <a
+                href="/teamhead"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#0F401D] hover:underline"
+              >
+                <span>Preview Portal Page</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+              <button
+                type="button"
+                onClick={() => setPromotedShareTarget(null)}
+                className="rounded-md border border-[#D5D4CB] bg-white px-4 py-2 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC]"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete User Account Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#141D17]/50 px-4 py-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-account-title"
+        >
+          <div className="w-full max-w-md rounded-lg border border-[#E6C4C8] bg-white p-6 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-[#E6C4C8] bg-[#FDF4F4] text-[#6B1422]">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3
+                  id="delete-account-title"
+                  className="font-editorial text-xl font-semibold text-[#6B1422]"
+                >
+                  Delete User Account
+                </h3>
+                <p className="mt-1 text-xs text-[#424E46]">
+                  You are about to permanently remove login access for:
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-md border border-[#E4E2D8] bg-[#FAF9F5] p-3.5 text-xs">
+              <p className="font-semibold text-[#141D17]">
+                {deleteTarget.fullName}
+              </p>
+              <p className="mt-0.5 text-[#5B665F]">{deleteTarget.email}</p>
+              <p className="mt-1 text-[11px] text-[#5B665F]">
+                Current Role:{' '}
+                <strong className="text-[#141D17]">
+                  {deleteTarget.role === 'team_head'
+                    ? 'Team Head'
+                    : 'Team Member'}
+                </strong>
+              </p>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-[#424E46]">
+              Deleting this account immediately removes their CAS Content Hub profile, personal preferences, and workspace access. All shared team content, tasks, ideas, calendar activities, and historical records created by this user will be preserved.
+            </p>
+
+            {actionError && (
+              <div className="mt-3 rounded-md border border-[#E6C4C8] bg-[#FDF4F4] px-3 py-2 text-xs text-[#6B1422]">
+                {actionError}
+              </div>
+            )}
+
+            <div className="mt-5 flex justify-end gap-2.5 border-t border-[#ECEAE2] pt-4">
+              <button
+                type="button"
+                disabled={busyUid === deleteTarget.uid}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-md border border-[#D5D4CB] bg-white px-4 py-2 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyUid === deleteTarget.uid}
+                onClick={() => void handleConfirmDeleteAccount()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-[#6B1422] px-4 py-2 text-xs font-medium text-white hover:bg-[#520F1A] disabled:opacity-60"
+              >
+                {busyUid === deleteTarget.uid ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                <span>Delete Account</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
