@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Loader2, Upload, UserPlus } from 'lucide-react';
 import {
   CasProgram,
+  composeFullName,
   EMAIL_ADDRESS_REGEX,
   ManualRegistrationInput,
   SCHOOL_ID_REGEX,
@@ -20,7 +21,9 @@ export const TeamMemberSignUpForm: React.FC<TeamMemberSignUpFormProps> = ({
   onSubmit,
   onBackToSignIn,
 }) => {
-  const [fullName, setFullName] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [nickname, setNickname] = useState('');
   const [program, setProgram] = useState<CasProgram>('BACOMM');
   const [section, setSection] = useState('');
   const [schoolId, setSchoolId] = useState('');
@@ -72,13 +75,27 @@ export const TeamMemberSignUpForm: React.FC<TeamMemberSignUpFormProps> = ({
     e.preventDefault();
     setValidationError(null);
 
-    const trimmedName = fullName.trim();
+    const trimmedFirst = firstName.trim();
+    const trimmedLast = lastName.trim();
+    const trimmedNickname = nickname.trim();
     const trimmedSection = section.trim();
     const trimmedSchoolId = schoolId.trim();
     const trimmedEmail = email.trim();
 
-    if (trimmedName.length < 2 || trimmedName.length > 120) {
-      setValidationError('Full Name must be between 2 and 120 characters.');
+    if (trimmedFirst.length < 1 || trimmedFirst.length > 60) {
+      setValidationError('First Name must be between 1 and 60 characters.');
+      return;
+    }
+    if (trimmedLast.length < 1 || trimmedLast.length > 60) {
+      setValidationError('Last Name must be between 1 and 60 characters.');
+      return;
+    }
+    if (trimmedNickname.length < 1 || trimmedNickname.length > 40) {
+      setValidationError('Nickname must be between 1 and 40 characters.');
+      return;
+    }
+    if (composeFullName(trimmedFirst, trimmedLast).length < 2) {
+      setValidationError('First Name and Last Name combined must be at least 2 characters.');
       return;
     }
     if (program !== 'BACOMM' && program !== 'BSSW') {
@@ -113,7 +130,9 @@ export const TeamMemberSignUpForm: React.FC<TeamMemberSignUpFormProps> = ({
     }
 
     await onSubmit({
-      fullName: trimmedName,
+      firstName: trimmedFirst,
+      lastName: trimmedLast,
+      nickname: trimmedNickname,
       program,
       section: trimmedSection,
       schoolId: trimmedSchoolId,
@@ -137,25 +156,71 @@ export const TeamMemberSignUpForm: React.FC<TeamMemberSignUpFormProps> = ({
         </div>
       )}
 
-      {/* 1. Full Name */}
+      {/* 1. First Name & Last Name */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label
+            htmlFor="signup-first-name"
+            className="block text-xs font-medium text-[#141D17]"
+          >
+            First Name
+          </label>
+          <input
+            id="signup-first-name"
+            type="text"
+            required
+            maxLength={60}
+            value={firstName}
+            onChange={(e) => setFirstName(e.target.value)}
+            placeholder="e.g. Marco Antonio"
+            disabled={submitting}
+            className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2.5 text-sm text-[#141D17] focus-visible:outline-2 focus-visible:outline-[#0F401D]"
+          />
+        </div>
+
+        <div>
+          <label
+            htmlFor="signup-last-name"
+            className="block text-xs font-medium text-[#141D17]"
+          >
+            Last Name
+          </label>
+          <input
+            id="signup-last-name"
+            type="text"
+            required
+            maxLength={60}
+            value={lastName}
+            onChange={(e) => setLastName(e.target.value)}
+            placeholder="e.g. Reyes"
+            disabled={submitting}
+            className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2.5 text-sm text-[#141D17] focus-visible:outline-2 focus-visible:outline-[#0F401D]"
+          />
+        </div>
+      </div>
+
+      {/* Nickname */}
       <div>
         <label
-          htmlFor="signup-full-name"
+          htmlFor="signup-nickname"
           className="block text-xs font-medium text-[#141D17]"
         >
-          Full Name
+          Nickname
         </label>
         <input
-          id="signup-full-name"
+          id="signup-nickname"
           type="text"
           required
-          maxLength={120}
-          value={fullName}
-          onChange={(e) => setFullName(e.target.value)}
-          placeholder="e.g. Marco Antonio Reyes"
+          maxLength={40}
+          value={nickname}
+          onChange={(e) => setNickname(e.target.value)}
+          placeholder="e.g. Marco"
           disabled={submitting}
           className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2.5 text-sm text-[#141D17] focus-visible:outline-2 focus-visible:outline-[#0F401D]"
         />
+        <p className="mt-1 text-[11px] text-[#5B665F]">
+          Used for your personalized dashboard greeting.
+        </p>
       </div>
 
       {/* 2. Program & 3. Section */}

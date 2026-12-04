@@ -16,6 +16,7 @@ import {
   db,
   formatFirestoreErrorMessage,
   handleFirestoreError,
+  isOwnerProfile,
   OperationType,
   updateUserStatusAdmin,
   UserProfile,
@@ -165,7 +166,9 @@ export interface ActivityLogDoc {
     | 'member'
     | 'category'
     | 'settings'
-    | 'file';
+    | 'file'
+    | 'series'
+    | 'poll';
   targetId: string;
   targetTitle: string;
   details: string;
@@ -324,7 +327,10 @@ export function subscribeAllUsers(
   return onSnapshot(
     query(collection(db, 'users')),
     (snapshot) => {
-      const items = snapshot.docs.map((d) => d.data() as ManagedUserProfile);
+      const items = snapshot.docs.map((d) => ({
+        ...(d.data() as ManagedUserProfile),
+        uid: d.id,
+      }));
       items.sort((a, b) => a.fullName.localeCompare(b.fullName));
       onData(items);
     },
@@ -534,6 +540,13 @@ export async function updateMemberAdminMetadata(
       program: patch.program,
       section: patch.section.trim().slice(0, 40),
       teamPosition: patch.teamPosition.trim().slice(0, 80),
+      ...(isOwnerProfile(actor)
+        ? {
+            uid: targetMember.uid,
+            isOwner: false,
+            isAdmin: false,
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     });
 

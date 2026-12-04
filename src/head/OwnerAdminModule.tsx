@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Briefcase,
   Check,
   CheckCircle2,
   Copy,
@@ -21,12 +22,16 @@ import {
 } from 'lucide-react';
 import {
   auth,
+  CAS_TEAM_ROLES,
+  CasTeamRole,
   deleteUserAccountAsOwner,
   fetchOwnerAdminOverview,
+  normalizeTeamRoles,
   OwnerAdminOverviewResponse,
   updateTeamHeadLimit,
   updateUserRoleAsOwner,
   updateUserStatusAdmin,
+  updateUserTeamRolesAsOwner,
   UserProfile,
 } from '../services/firebaseClient';
 
@@ -65,6 +70,14 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
   const [editRoleSelection, setEditRoleSelection] = useState<
     'team_member' | 'team_head'
   >('team_member');
+
+  // Edit Professional Team Roles modal state (Owner-only)
+  const [teamRolesTarget, setTeamRolesTarget] = useState<UserProfile | null>(
+    null
+  );
+  const [teamRolesSelection, setTeamRolesSelection] = useState<CasTeamRole[]>(
+    []
+  );
 
   // Option A: Share Google Sign-In Link modal after promotion
   const [promotedShareTarget, setPromotedShareTarget] =
@@ -190,6 +203,54 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
     }
   };
 
+  const openTeamRolesModal = (target: UserProfile) => {
+    setActionError(null);
+    setActionNotice(null);
+    setActionWarning(null);
+    setTeamRolesTarget(target);
+    setTeamRolesSelection(normalizeTeamRoles(target.teamRoles));
+  };
+
+  const toggleTeamRoleOption = (role: CasTeamRole) => {
+    setTeamRolesSelection((prev) =>
+      prev.includes(role) ? prev.filter((r) => r !== role) : [...prev, role]
+    );
+  };
+
+  const handleSaveTeamRoles = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const user = auth.currentUser;
+    if (!user || !teamRolesTarget) return;
+
+    setActionError(null);
+    setActionNotice(null);
+    setActionWarning(null);
+    setBusyUid(teamRolesTarget.uid);
+    try {
+      const updated = await updateUserTeamRolesAsOwner(
+        user,
+        teamRolesTarget.uid,
+        teamRolesSelection
+      );
+      const assigned = normalizeTeamRoles(updated.teamRoles);
+      setActionNotice(
+        assigned.length > 0
+          ? `Assigned professional roles for ${teamRolesTarget.fullName}: ${assigned.join(', ')}.`
+          : `Cleared professional roles for ${teamRolesTarget.fullName}.`
+      );
+      setTeamRolesTarget(null);
+      await loadOverview();
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to update professional team roles.'
+      );
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
   const handleConfirmDeleteAccount = async () => {
     const user = auth.currentUser;
     if (!user || !deleteTarget) return;
@@ -260,9 +321,11 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
       if (!q) return true;
       return (
         u.fullName.toLowerCase().includes(q) ||
+        (u.nickname || '').toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
         u.schoolId.toLowerCase().includes(q) ||
-        u.section.toLowerCase().includes(q)
+        u.section.toLowerCase().includes(q) ||
+        normalizeTeamRoles(u.teamRoles).join(' ').toLowerCase().includes(q)
       );
     });
   }, [overview, roleFilter, searchTerm]);
@@ -522,8 +585,8 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                   <thead>
                     <tr className="border-b border-[#E4E2D8] bg-[#F3F2EC] text-[#424E46]">
                       <th className="px-4 py-3 font-semibold">Account</th>
-                      <th className="px-4 py-3 font-semibold">Provider</th>
-                      <th className="px-4 py-3 font-semibold">Role</th>
+                      <th className="px-4 py-3 font-semibold">Portal Access</th>
+                      <th className="px-4 py-3 font-semibold">Team Roles</th>
                       <th className="px-4 py-3 font-semibold">Status</th>
                       <th className="px-4 py-3 font-semibold text-right">
                         Owner Governance Actions
@@ -536,21 +599,22 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                         u.role === 'owner' || u.isOwner === true;
                       const isSuspended = u.accountStatus === 'Suspended';
                       const isBusy = busyUid === u.uid;
+                      const assignedTeamRoles = normalizeTeamRoles(u.teamRoles);
 
                       return (
                         <tr key={u.uid} className="hover:bg-[#FAF9F5]">
                           <td className="px-4 py-3">
                             <p className="font-semibold text-[#141D17]">
                               {u.fullName}
+                              {u.nickname?.trim() ? (
+                                <span className="ml-1.5 font-normal text-[#5B665F]">
+                                  ({u.nickname.trim()})
+                                </span>
+                              ) : null}
                             </p>
                             <p className="text-[11px] text-[#5B665F]">
                               {u.email} · {u.program} {u.section} ({u.schoolId})
                             </p>
-                          </td>
-                          <td className="px-4 py-3 text-[11px] text-[#424E46]">
-                            {u.authProvider === 'password'
-                              ? 'Email & Password'
-                              : 'Google Sign-In'}
                           </td>
                           <td className="px-4 py-3">
                             {isTargetOwner ? (
@@ -570,6 +634,24 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                             )}
                           </td>
                           <td className="px-4 py-3">
+                            {assignedTeamRoles.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {assignedTeamRoles.map((role) => (
+                                  <span
+                                    key={role}
+                                    className="inline-flex items-center rounded border border-[#D5D4CB] bg-white px-2 py-0.5 text-[11px] font-medium text-[#141D17]"
+                                  >
+                                    {role}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-[#5B665F]">
+                                Unassigned
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
                             <span
                               className={`text-[11px] font-semibold ${
                                 isSuspended
@@ -581,58 +663,70 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                             </span>
                           </td>
                           <td className="px-4 py-3 text-right">
-                            {isTargetOwner ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5B665F]">
-                                <Lock className="h-3 w-3" />
-                                <span>Protected Owner UID</span>
-                              </span>
-                            ) : (
-                              <div className="inline-flex flex-wrap items-center justify-end gap-2">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => openEditRoleModal(u)}
-                                  className="inline-flex items-center gap-1 rounded border border-[#0F401D] bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F401D] hover:bg-[#F2F7F3] disabled:opacity-50"
-                                >
-                                  <Edit3 className="h-3 w-3" />
-                                  <span>Edit Role</span>
-                                </button>
+                            <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => openTeamRolesModal(u)}
+                                className="inline-flex items-center gap-1 rounded border border-[#D5D4CB] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141D17] hover:border-[#0F401D] hover:text-[#0F401D] disabled:opacity-50"
+                              >
+                                <Briefcase className="h-3 w-3" />
+                                <span>Assign Team Roles</span>
+                              </button>
 
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    void handleToggleStatus(
-                                      u,
-                                      isSuspended ? 'Active' : 'Suspended'
-                                    )
-                                  }
-                                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium disabled:opacity-50 ${
-                                    isSuspended
-                                      ? 'border-[#C7DEC9] bg-[#F2F7F3] text-[#0F401D] hover:bg-[#E6ECE5]'
-                                      : 'border-[#E7D8B0] bg-[#FCF7E8] text-[#6F4D02] hover:bg-[#F6EAC7]'
-                                  }`}
-                                >
-                                  <UserMinus className="h-3 w-3" />
-                                  <span>
-                                    {isSuspended ? 'Reactivate' : 'Disable'}
-                                  </span>
-                                </button>
+                              {isTargetOwner ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5B665F]">
+                                  <Lock className="h-3 w-3" />
+                                  <span>Protected Owner UID</span>
+                                </span>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => openEditRoleModal(u)}
+                                    className="inline-flex items-center gap-1 rounded border border-[#0F401D] bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F401D] hover:bg-[#F2F7F3] disabled:opacity-50"
+                                  >
+                                    <Edit3 className="h-3 w-3" />
+                                    <span>Edit Role</span>
+                                  </button>
 
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    setActionError(null);
-                                    setDeleteTarget(u);
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded border border-[#E6C4C8] bg-[#FDF4F4] px-2.5 py-1 text-[11px] font-medium text-[#6B1422] hover:bg-[#FAE8E8] disabled:opacity-50"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                  <span>Delete Account</span>
-                                </button>
-                              </div>
-                            )}
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleToggleStatus(
+                                        u,
+                                        isSuspended ? 'Active' : 'Suspended'
+                                      )
+                                    }
+                                    className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium disabled:opacity-50 ${
+                                      isSuspended
+                                        ? 'border-[#C7DEC9] bg-[#F2F7F3] text-[#0F401D] hover:bg-[#E6ECE5]'
+                                        : 'border-[#E7D8B0] bg-[#FCF7E8] text-[#6F4D02] hover:bg-[#F6EAC7]'
+                                    }`}
+                                  >
+                                    <UserMinus className="h-3 w-3" />
+                                    <span>
+                                      {isSuspended ? 'Reactivate' : 'Disable'}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      setActionError(null);
+                                      setDeleteTarget(u);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-[#E6C4C8] bg-[#FDF4F4] px-2.5 py-1 text-[11px] font-medium text-[#6B1422] hover:bg-[#FAE8E8] disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    <span>Delete Account</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -937,6 +1031,122 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                 <span>Delete Account</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Owner-Only Professional Team Role Assignment Modal */}
+      {teamRolesTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#141D17]/50 px-4 py-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="assign-team-roles-title"
+        >
+          <div className="w-full max-w-md rounded-lg border border-[#E4E2D8] bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3
+                  id="assign-team-roles-title"
+                  className="font-editorial text-xl font-semibold text-[#141D17]"
+                >
+                  Assign Professional Team Roles
+                </h3>
+                <p className="mt-0.5 text-xs text-[#5B665F]">
+                  {teamRolesTarget.fullName} · {teamRolesTarget.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busyUid === teamRolesTarget.uid}
+                onClick={() => setTeamRolesTarget(null)}
+                aria-label="Close team roles dialog"
+                className="rounded-md p-1.5 text-[#5B665F] hover:bg-[#FAF9F5]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTeamRoles} className="mt-4 space-y-4">
+              <p className="rounded-md border border-[#ECEAE2] bg-[#FAF9F5] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#424E46]">
+                Select one or more creative roles for this member. These labels describe team responsibilities only and never grant Team Head or Owner administrative privileges.
+              </p>
+
+              <div className="space-y-2">
+                {CAS_TEAM_ROLES.map((roleName) => {
+                  const checked = teamRolesSelection.includes(roleName);
+                  return (
+                    <label
+                      key={roleName}
+                      className={`flex cursor-pointer items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 transition-colors ${
+                        checked
+                          ? 'border-[#0F401D] bg-[#F2F7F3]'
+                          : 'border-[#E4E2D8] bg-[#FAF9F5] hover:bg-white'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleTeamRoleOption(roleName)}
+                          disabled={busyUid === teamRolesTarget.uid}
+                          className="h-4 w-4 accent-[#0F401D]"
+                        />
+                        <span className="text-xs font-semibold text-[#141D17]">
+                          {roleName}
+                        </span>
+                      </span>
+                      <span className="text-[11px] text-[#5B665F]">
+                        {checked ? 'Assigned' : 'Not assigned'}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              {actionError && (
+                <div className="rounded-md border border-[#E6C4C8] bg-[#FDF4F4] px-3 py-2 text-xs text-[#6B1422]">
+                  {actionError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 border-t border-[#ECEAE2] pt-4">
+                <button
+                  type="button"
+                  disabled={
+                    busyUid === teamRolesTarget.uid ||
+                    teamRolesSelection.length === 0
+                  }
+                  onClick={() => setTeamRolesSelection([])}
+                  className="text-xs font-medium text-[#5B665F] hover:text-[#141D17] disabled:opacity-40"
+                >
+                  Clear All
+                </button>
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={busyUid === teamRolesTarget.uid}
+                    onClick={() => setTeamRolesTarget(null)}
+                    className="rounded-md border border-[#D5D4CB] bg-white px-4 py-2 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyUid === teamRolesTarget.uid}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-[#0F401D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0A2E14] disabled:opacity-60"
+                  >
+                    {busyUid === teamRolesTarget.uid ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    <span>Save Team Roles</span>
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -4,22 +4,30 @@ import {
   CheckSquare,
   Crown,
   FileText,
+  Layers,
   LayoutDashboard,
   Lightbulb,
   LogOut,
   Menu,
   Settings,
+  Vote,
   X,
 } from 'lucide-react';
 import { CasHubLogo } from '../components/CasHubLogo';
-import { isOwnerProfile, UserProfile } from '../services/firebaseClient';
+import {
+  isOwnerProfile,
+  normalizeTeamRoles,
+  UserProfile,
+} from '../services/firebaseClient';
 
 export type MemberNavSection =
   | 'overview'
   | 'calendar'
   | 'tasks'
   | 'ideas'
+  | 'voting'
   | 'content'
+  | 'series'
   | 'account';
 
 interface MemberWorkspaceShellProps {
@@ -39,7 +47,9 @@ const NAV_ITEMS: {
   { id: 'calendar', label: 'Content Calendar', icon: CalendarDays },
   { id: 'tasks', label: 'My Tasks', icon: CheckSquare },
   { id: 'ideas', label: 'Content Ideas', icon: Lightbulb },
+  { id: 'voting', label: 'Content Voting', icon: Vote },
   { id: 'content', label: 'My Content', icon: FileText },
+  { id: 'series', label: 'Content Series', icon: Layers },
 ];
 
 const SECTION_TITLES: Record<MemberNavSection, string> = {
@@ -47,7 +57,9 @@ const SECTION_TITLES: Record<MemberNavSection, string> = {
   calendar: 'Content Calendar',
   tasks: 'My Tasks',
   ideas: 'Content Ideas',
+  voting: 'Content Voting',
   content: 'My Content',
+  series: 'Content Series',
   account: 'Account Settings',
 };
 
@@ -129,6 +141,11 @@ export const MemberWorkspaceShell: React.FC<MemberWorkspaceShellProps> = ({
               <p className="truncate text-[11px] font-medium text-[#0F401D]">
                 {profile.program} · Section {profile.section}
               </p>
+              {normalizeTeamRoles(profile.teamRoles).length > 0 && (
+                <p className="truncate text-[10px] font-medium text-[#5B665F]">
+                  {normalizeTeamRoles(profile.teamRoles).join(' · ')}
+                </p>
+              )}
             </div>
           </div>
 

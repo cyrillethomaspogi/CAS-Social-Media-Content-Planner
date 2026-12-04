@@ -10,23 +10,31 @@ import {
   Crown,
   FileSpreadsheet,
   FileText,
+  Layers,
   LayoutDashboard,
   Lightbulb,
   LogOut,
   Menu,
   Settings,
   Users,
+  Vote,
   X,
 } from 'lucide-react';
 import { CasHubLogo } from '../components/CasHubLogo';
-import { isOwnerProfile, UserProfile } from '../services/firebaseClient';
+import {
+  isOwnerProfile,
+  normalizeTeamRoles,
+  UserProfile,
+} from '../services/firebaseClient';
 
 export type HeadNavSection =
   | 'overview'
   | 'calendar'
   | 'tasks'
   | 'ideas'
+  | 'voting'
   | 'content'
+  | 'series'
   | 'reviews'
   | 'team'
   | 'analytics'
@@ -54,7 +62,9 @@ const HEAD_NAV_ITEMS: {
   { id: 'calendar', label: 'Content Calendar', icon: CalendarDays },
   { id: 'tasks', label: 'Task Management', icon: CheckSquare },
   { id: 'ideas', label: 'Content Ideas', icon: Lightbulb },
+  { id: 'voting', label: 'Content Voting', icon: Vote },
   { id: 'content', label: 'Content Management', icon: FileText },
+  { id: 'series', label: 'Content Series', icon: Layers },
   { id: 'reviews', label: 'Review and Approval', icon: CheckCircle2 },
   { id: 'team', label: 'Team Management', icon: Users },
   { id: 'analytics', label: 'Analytics and Reports', icon: BarChart3 },
@@ -68,7 +78,9 @@ const HEAD_SECTION_TITLES: Record<HeadNavSection, string> = {
   calendar: 'Content Calendar',
   tasks: 'Task Management',
   ideas: 'Content Ideas',
+  voting: 'Content Voting',
   content: 'Content Management',
+  series: 'Content Series Manager',
   reviews: 'Review and Approval',
   team: 'Team Management',
   analytics: 'Analytics and Reports',
@@ -218,6 +230,11 @@ export const HeadWorkspaceShell: React.FC<HeadWorkspaceShellProps> = ({
                 <p className="truncate text-[11px] font-medium text-[#0F401D]">
                   {profile.program} · Section {profile.section}
                 </p>
+                {normalizeTeamRoles(profile.teamRoles).length > 0 && (
+                  <p className="truncate text-[10px] font-medium text-[#5B665F]">
+                    {normalizeTeamRoles(profile.teamRoles).join(' · ')}
+                  </p>
+                )}
               </div>
             </div>
 

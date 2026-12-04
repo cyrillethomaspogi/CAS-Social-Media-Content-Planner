@@ -1,5 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { UserProfile } from '../services/firebaseClient';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ProfileCompletionModal } from '../components/ProfileCompletionModal';
+import {
+  isUserProfileComplete,
+  markDashboardGreetingVisited,
+  UserProfile,
+} from '../services/firebaseClient';
 import {
   CalendarActivityDoc,
   ContentEntryDoc,
@@ -10,6 +15,18 @@ import {
   subscribeMyTasks,
   subscribeSharedIdeas,
 } from '../services/memberFirestore';
+import {
+  ContentPollDoc,
+  ContentSeriesDoc,
+  PollVoteDoc,
+  SeriesEntryDoc,
+  subscribeContentPolls,
+  subscribeContentSeries,
+  subscribePollVotes,
+  subscribeSeriesEntries,
+} from '../services/seriesAndVotingFirestore';
+import { ContentSeriesModule } from '../modules/ContentSeriesModule';
+import { ContentVotingModule } from '../modules/ContentVotingModule';
 import { MemberAccountSettingsModule } from './MemberAccountSettingsModule';
 import { MemberCalendarModule } from './MemberCalendarModule';
 import { MemberContentModule } from './MemberContentModule';
@@ -36,6 +53,10 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
   const [contents, setContents] = useState<ContentEntryDoc[]>([]);
   const [tasks, setTasks] = useState<MemberTaskDoc[]>([]);
   const [activities, setActivities] = useState<CalendarActivityDoc[]>([]);
+  const [seriesList, setSeriesList] = useState<ContentSeriesDoc[]>([]);
+  const [seriesEntries, setSeriesEntries] = useState<SeriesEntryDoc[]>([]);
+  const [polls, setPolls] = useState<ContentPollDoc[]>([]);
+  const [pollVotes, setPollVotes] = useState<PollVoteDoc[]>([]);
   const [syncError, setSyncError] = useState<string | null>(null);
 
   // Cross-module quick action triggers
@@ -45,6 +66,50 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
     string | null
   >(null);
   const [openSubmitIdeaTrigger, setOpenSubmitIdeaTrigger] = useState(false);
+
+  const profileComplete = isUserProfileComplete(profile);
+  const [greetingSession, setGreetingSession] = useState<{
+    uid: string;
+    mode: 'first' | 'returning';
+  } | null>(() =>
+    isUserProfileComplete(profile)
+      ? {
+          uid: profile.uid,
+          mode: profile.hasVisitedDashboard === true ? 'returning' : 'first',
+        }
+      : null
+  );
+
+  useEffect(() => {
+    if (!profileComplete) return;
+    if (!greetingSession || greetingSession.uid !== profile.uid) {
+      const mode: 'first' | 'returning' =
+        profile.hasVisitedDashboard === true ? 'returning' : 'first';
+      setGreetingSession({ uid: profile.uid, mode });
+      if (mode === 'first') {
+        void markDashboardGreetingVisited(profile.uid);
+      }
+      return;
+    }
+    if (
+      greetingSession.mode === 'first' &&
+      profile.hasVisitedDashboard !== true
+    ) {
+      void markDashboardGreetingVisited(profile.uid);
+    }
+  }, [
+    profileComplete,
+    profile.uid,
+    profile.hasVisitedDashboard,
+    greetingSession,
+  ]);
+
+  const greetingMode: 'first' | 'returning' =
+    greetingSession && greetingSession.uid === profile.uid
+      ? greetingSession.mode
+      : profile.hasVisitedDashboard === true
+      ? 'returning'
+      : 'first';
 
   useEffect(() => {
 
@@ -80,14 +145,72 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
             : 'Failed syncing Content Calendar.'
         )
     );
+    const unsubSeries = subscribeContentSeries(
+      (data) => setSeriesList(data),
+      (err) =>
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Failed syncing Content Series.'
+        )
+    );
+    const unsubSeriesEntries = subscribeSeriesEntries(
+      (data) => setSeriesEntries(data),
+      (err) =>
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Failed syncing Series Entries.'
+        )
+    );
+    const unsubPolls = subscribeContentPolls(
+      (data) => setPolls(data),
+      (err) =>
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Failed syncing Content Polls.'
+        )
+    );
+    const unsubPollVotes = subscribePollVotes(
+      (data) => setPollVotes(data),
+      (err) =>
+        setSyncError(
+          err instanceof Error ? err.message : 'Failed syncing Poll Votes.'
+        )
+    );
 
     return () => {
       unsubIdeas();
       unsubContents();
       unsubTasks();
       unsubCalendar();
+      unsubSeries();
+      unsubSeriesEntries();
+      unsubPolls();
+      unsubPollVotes();
     };
   }, [profile.uid]);
+
+  const seriesLinkByContentId = useMemo(() => {
+    const seriesMap = new Map(seriesList.map((s) => [s.id, s]));
+    const lookup: Record<
+      string,
+      { seriesName: string; episodeNumber: number; status: string }
+    > = {};
+    seriesEntries.forEach((entry) => {
+      if (!entry.linkedContentId) return;
+      const parent = seriesMap.get(entry.seriesId);
+      if (parent) {
+        lookup[entry.linkedContentId] = {
+          seriesName: parent.name,
+          episodeNumber: entry.episodeNumber,
+          status: entry.status,
+        };
+      }
+    });
+    return lookup;
+  }, [seriesList, seriesEntries]);
 
   const clearContentTriggers = useCallback(() => {
     setOpenCreateContentTrigger(false);
@@ -104,6 +227,7 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
         return (
           <MemberOverviewModule
             profile={profile}
+            greetingMode={greetingMode}
             tasks={tasks}
             contents={contents}
             ideas={ideas}
@@ -152,6 +276,14 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
             }}
           />
         );
+      case 'voting':
+        return (
+          <ContentVotingModule
+            profile={profile}
+            polls={polls}
+            pollVotes={pollVotes}
+          />
+        );
       case 'content':
         return (
           <MemberContentModule
@@ -160,6 +292,24 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
             initialSelectedContentId={selectedContentIdTrigger}
             initialOpenCreateForm={openCreateContentTrigger}
             onClearInitialTriggers={clearContentTriggers}
+            seriesLinkByContentId={seriesLinkByContentId}
+            onOpenSeries={() => setActiveSection('series')}
+          />
+        );
+      case 'series':
+        return (
+          <ContentSeriesModule
+            profile={profile}
+            seriesList={seriesList}
+            seriesEntries={seriesEntries}
+            contents={contents}
+            activities={activities}
+            onOpenContent={(contentId) => {
+              setOpenCreateContentTrigger(false);
+              setSelectedContentIdTrigger(contentId);
+              setActiveSection('content');
+            }}
+            onOpenCalendar={() => setActiveSection('calendar')}
           />
         );
       case 'account':
@@ -187,6 +337,13 @@ export const TeamMemberDashboard: React.FC<TeamMemberDashboardProps> = ({
         </div>
       )}
       {renderSection()}
+      {!profileComplete && (
+        <ProfileCompletionModal
+          profile={profile}
+          onCompleted={onProfileUpdated}
+          onSignOut={onSignOut}
+        />
+      )}
     </MemberWorkspaceShell>
   );
 };

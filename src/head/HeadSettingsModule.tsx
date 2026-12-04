@@ -13,8 +13,11 @@ import {
 import { OwnerClaimCard } from '../components/OwnerClaimCard';
 import {
   CasProgram,
+  composeFullName,
+  deriveSuggestedNamesFromFullName,
   fetchTeamHeadRegistrationStatus,
   isOwnerProfile,
+  normalizeTeamRoles,
   setTeamHeadRegistrationOpen,
   UserProfile,
 } from '../services/firebaseClient';
@@ -152,7 +155,14 @@ export const HeadSettingsModule: React.FC<HeadSettingsModuleProps> = ({
   const [savingCat, setSavingCat] = useState(false);
 
   // --- Personal Account Settings ---
-  const [fullName, setFullName] = useState(profile.fullName);
+  const suggestedNames = deriveSuggestedNamesFromFullName(profile.fullName);
+  const [firstName, setFirstName] = useState(
+    profile.firstName?.trim() || suggestedNames.firstName
+  );
+  const [lastName, setLastName] = useState(
+    profile.lastName?.trim() || suggestedNames.lastName
+  );
+  const [nickname, setNickname] = useState(profile.nickname?.trim() || '');
   const [program, setProgram] = useState<CasProgram>(profile.program);
   const [section, setSection] = useState(profile.section);
   const [schoolId, setSchoolId] = useState(profile.schoolId);
@@ -160,6 +170,26 @@ export const HeadSettingsModule: React.FC<HeadSettingsModuleProps> = ({
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
   const [profileErr, setProfileErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    const nextSuggested = deriveSuggestedNamesFromFullName(profile.fullName);
+    setFirstName(profile.firstName?.trim() || nextSuggested.firstName);
+    setLastName(profile.lastName?.trim() || nextSuggested.lastName);
+    setNickname(profile.nickname?.trim() || '');
+    setProgram(profile.program);
+    setSection(profile.section);
+    setSchoolId(profile.schoolId);
+  }, [
+    profile.firstName,
+    profile.lastName,
+    profile.nickname,
+    profile.fullName,
+    profile.program,
+    profile.section,
+    profile.schoolId,
+  ]);
+
+  const assignedTeamRoles = normalizeTeamRoles(profile.teamRoles);
 
   const handleSaveGeneralSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -223,10 +253,28 @@ export const HeadSettingsModule: React.FC<HeadSettingsModuleProps> = ({
     e.preventDefault();
     setProfileErr(null);
     setProfileMsg(null);
+    if (firstName.trim().length < 1 || firstName.trim().length > 60) {
+      setProfileErr('First Name must be between 1 and 60 characters.');
+      return;
+    }
+    if (lastName.trim().length < 1 || lastName.trim().length > 60) {
+      setProfileErr('Last Name must be between 1 and 60 characters.');
+      return;
+    }
+    if (nickname.trim().length < 1 || nickname.trim().length > 40) {
+      setProfileErr('Nickname must be between 1 and 40 characters.');
+      return;
+    }
+    if (composeFullName(firstName, lastName).length < 2) {
+      setProfileErr('First Name and Last Name combined must be at least 2 characters.');
+      return;
+    }
     setSavingProfile(true);
     try {
       const updated = await updateMemberProfileSettings(profile, {
-        fullName,
+        firstName,
+        lastName,
+        nickname,
         program,
         section,
         schoolId,
@@ -663,19 +711,73 @@ export const HeadSettingsModule: React.FC<HeadSettingsModuleProps> = ({
                   {isOwnerProfile(profile) ? 'Owner / Super Admin' : 'Team Head'}
                 </p>
               </div>
+              <div className="border-t border-[#ECEAE2] pt-2.5 sm:col-span-2">
+                <p className="text-[#5B665F]">
+                  Assigned Professional Team Roles (Owner-Controlled)
+                </p>
+                {assignedTeamRoles.length > 0 ? (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {assignedTeamRoles.map((role) => (
+                      <span
+                        key={role}
+                        className="inline-flex items-center rounded border border-[#C7DEC9] bg-white px-2 py-0.5 text-[11px] font-medium text-[#0F401D]"
+                      >
+                        {role}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-0.5 text-[11px] text-[#5B665F]">
+                    No professional team roles assigned yet.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-[#141D17]">
+                  First Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={60}
+                  value={firstName}
+                  onChange={(e) => setFirstName(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-[#D5D4CB] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#141D17]">
+                  Last Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={60}
+                  value={lastName}
+                  onChange={(e) => setLastName(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-[#D5D4CB] px-3 py-2 text-sm"
+                />
+              </div>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-[#141D17]">
-                Full Name
+                Nickname
               </label>
               <input
                 type="text"
                 required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
+                maxLength={40}
+                value={nickname}
+                onChange={(e) => setNickname(e.target.value)}
                 className="mt-1 w-full rounded-md border border-[#D5D4CB] px-3 py-2 text-sm"
               />
+              <p className="mt-1 text-[11px] text-[#5B665F]">
+                Displayed in your dashboard greeting.
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-4">

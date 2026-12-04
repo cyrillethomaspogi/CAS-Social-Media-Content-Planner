@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import {
   CasProgram,
+  composeFullName,
   db,
   formatFirestoreErrorMessage,
   handleFirestoreError,
@@ -220,7 +221,9 @@ export async function saveMemberDrivePreference(
 export async function updateMemberProfileSettings(
   currentProfile: UserProfile,
   input: {
-    fullName: string;
+    firstName: string;
+    lastName: string;
+    nickname: string;
     program: CasProgram;
     section: string;
     schoolId: string;
@@ -228,6 +231,24 @@ export async function updateMemberProfileSettings(
   }
 ): Promise<UserProfile> {
   const path = `users/${currentProfile.uid}`;
+  const firstName = input.firstName.trim().slice(0, 60);
+  const lastName = input.lastName.trim().slice(0, 60);
+  const nickname = input.nickname.trim().slice(0, 40);
+  const fullName = composeFullName(firstName, lastName);
+
+  if (firstName.length < 1 || firstName.length > 60) {
+    throw new Error('First Name must be between 1 and 60 characters.');
+  }
+  if (lastName.length < 1 || lastName.length > 60) {
+    throw new Error('Last Name must be between 1 and 60 characters.');
+  }
+  if (nickname.length < 1 || nickname.length > 40) {
+    throw new Error('Nickname must be between 1 and 40 characters.');
+  }
+  if (fullName.length < 2 || fullName.length > 120) {
+    throw new Error('First Name and Last Name combined must be at least 2 characters.');
+  }
+
   let profilePictureUrl = currentProfile.profilePicture || '';
 
   if (input.profilePictureFile) {
@@ -239,7 +260,11 @@ export async function updateMemberProfileSettings(
 
   try {
     await updateDoc(doc(db, 'users', currentProfile.uid), {
-      fullName: input.fullName.trim().slice(0, 120),
+      uid: currentProfile.uid,
+      firstName,
+      lastName,
+      nickname,
+      fullName,
       program: input.program,
       section: input.section.trim().slice(0, 40),
       schoolId: input.schoolId.trim().slice(0, 40),
@@ -248,7 +273,7 @@ export async function updateMemberProfileSettings(
     });
 
     const refreshed = await getDoc(doc(db, 'users', currentProfile.uid));
-    return refreshed.data() as UserProfile;
+    return { ...(refreshed.data() as UserProfile), uid: refreshed.id };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

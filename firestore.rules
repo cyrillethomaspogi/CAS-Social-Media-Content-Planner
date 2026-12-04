@@ -78,9 +78,35 @@ service cloud.firestore {
     }
 
     // 3. Entity Validation Blueprints
+    function isValidUserProfilePicture(pic) {
+      return pic is string
+        && pic.size() <= 45000
+        && (
+          pic == ''
+          || (pic.size() <= 2048 && pic.matches('^https://.*$'))
+          || pic.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function isValidUserSchoolId(sid) {
+      return sid is string
+        && sid.size() >= 2 && sid.size() <= 40
+        && sid.matches('^[a-zA-Z0-9\\-]+$');
+    }
+
+    function isValidTeamRoles(roles) {
+      return roles is list
+        && roles.size() <= 4
+        && roles.toSet().hasOnly(['Writer', 'Editor', 'Videographer', 'Photographer'])
+        && roles.toSet().size() == roles.size();
+    }
+
     function isValidUserProfile(data, expectedUid) {
       return data.keys().hasAll([
           'uid',
+          'firstName',
+          'lastName',
+          'nickname',
           'fullName',
           'email',
           'program',
@@ -93,6 +119,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid',
+          'firstName',
+          'lastName',
+          'nickname',
           'fullName',
           'email',
           'program',
@@ -100,6 +129,8 @@ service cloud.firestore {
           'profilePicture',
           'schoolId',
           'role',
+          'teamRoles',
+          'hasVisitedDashboard',
           'authProvider',
           'accountStatus',
           'teamPosition',
@@ -114,6 +145,12 @@ service cloud.firestore {
         && data.uid is string
         && data.uid == expectedUid
         && isValidId(data.uid)
+        && data.firstName is string
+        && data.firstName.size() >= 1 && data.firstName.size() <= 60
+        && data.lastName is string
+        && data.lastName.size() >= 1 && data.lastName.size() <= 60
+        && data.nickname is string
+        && data.nickname.size() >= 1 && data.nickname.size() <= 40
         && data.fullName is string
         && data.fullName.size() >= 2 && data.fullName.size() <= 120
         && data.email is string
@@ -122,18 +159,12 @@ service cloud.firestore {
         && data.program in ['BACOMM', 'BSSW']
         && data.section is string
         && data.section.size() >= 1 && data.section.size() <= 40
-        && data.profilePicture is string
-        && data.profilePicture.size() <= 45000
-        && (
-          data.profilePicture == ''
-          || (data.profilePicture.size() <= 2048 && data.profilePicture.matches('^https://.*$'))
-          || data.profilePicture.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
-        )
-        && data.schoolId is string
-        && data.schoolId.size() >= 2 && data.schoolId.size() <= 40
-        && data.schoolId.matches('^[a-zA-Z0-9\\-]+$')
+        && isValidUserProfilePicture(data.profilePicture)
+        && isValidUserSchoolId(data.schoolId)
         && data.role is string
         && data.role in ['team_member', 'team_head', 'owner']
+        && (!('teamRoles' in data) || isValidTeamRoles(data.teamRoles))
+        && (!('hasVisitedDashboard' in data) || data.hasVisitedDashboard is bool)
         && (!('authProvider' in data) || (data.authProvider is string && data.authProvider in ['password', 'google.com']))
         && (!('accountStatus' in data) || (data.accountStatus is string && data.accountStatus in ['Active', 'Suspended']))
         && (!('teamPosition' in data) || (data.teamPosition is string && data.teamPosition.size() <= 80))
@@ -144,6 +175,106 @@ service cloud.firestore {
         && (!('promotedAt' in data) || data.promotedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfileUpdate(data, prev, expectedUid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'updatedAt'])
+        && data.diff(prev).addedKeys().hasOnly([
+          'uid',
+          'firstName',
+          'lastName',
+          'nickname',
+          'fullName',
+          'email',
+          'program',
+          'section',
+          'profilePicture',
+          'schoolId',
+          'role',
+          'teamRoles',
+          'hasVisitedDashboard',
+          'authProvider',
+          'accountStatus',
+          'teamPosition',
+          'isOwner',
+          'isAdmin',
+          'authorizationClaims',
+          'promotionNoticePending',
+          'promotedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == expectedUid
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 5 && data.email.size() <= 254
+        && (!('email' in prev) || data.email == prev.email)
+        && data.role is string
+        && data.role in ['team_member', 'team_head', 'owner']
+        && (
+          !('firstName' in data.diff(prev).affectedKeys())
+          || (data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60)
+        )
+        && (
+          !('lastName' in data.diff(prev).affectedKeys())
+          || (data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 60)
+        )
+        && (
+          !('nickname' in data.diff(prev).affectedKeys())
+          || (data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 40)
+        )
+        && (
+          !('fullName' in data.diff(prev).affectedKeys())
+          || (data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120)
+        )
+        && (
+          !('teamRoles' in data.diff(prev).affectedKeys())
+          || isValidTeamRoles(data.teamRoles)
+        )
+        && (
+          !('hasVisitedDashboard' in data.diff(prev).affectedKeys())
+          || data.hasVisitedDashboard is bool
+        )
+        && (
+          !('program' in data.diff(prev).affectedKeys())
+          || (data.program is string && data.program in ['BACOMM', 'BSSW'])
+        )
+        && (
+          !('section' in data.diff(prev).affectedKeys())
+          || (data.section is string && data.section.size() >= 1 && data.section.size() <= 40)
+        )
+        && (
+          !('profilePicture' in data.diff(prev).affectedKeys())
+          || isValidUserProfilePicture(data.profilePicture)
+        )
+        && (
+          !('schoolId' in data.diff(prev).affectedKeys())
+          || isValidUserSchoolId(data.schoolId)
+        )
+        && (
+          !('authProvider' in data.diff(prev).affectedKeys())
+          || (data.authProvider is string && data.authProvider in ['password', 'google.com'])
+        )
+        && (
+          !('accountStatus' in data.diff(prev).affectedKeys())
+          || (data.accountStatus is string && data.accountStatus in ['Active', 'Suspended'])
+        )
+        && (
+          !('teamPosition' in data.diff(prev).affectedKeys())
+          || (data.teamPosition is string && data.teamPosition.size() <= 80)
+        )
+        && (!('isOwner' in data.diff(prev).affectedKeys()) || !('isOwner' in data) || data.isOwner is bool)
+        && (!('isAdmin' in data.diff(prev).affectedKeys()) || !('isAdmin' in data) || data.isAdmin is bool)
+        && (!('authorizationClaims' in data.diff(prev).affectedKeys()) || !('authorizationClaims' in data) || data.authorizationClaims is map)
+        && (!('promotionNoticePending' in data.diff(prev).affectedKeys()) || !('promotionNoticePending' in data) || data.promotionNoticePending is bool)
+        && (
+          !('promotedAt' in data.diff(prev).affectedKeys())
+          || data.promotedAt is timestamp
+        )
+        && (!('createdAt' in prev) || data.createdAt == prev.createdAt)
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
     }
 
     function isValidOwnerConfig(data) {
@@ -622,7 +753,7 @@ service cloud.firestore {
         && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
         && data.actorRole is string && data.actorRole in ['team_member', 'team_head', 'owner']
         && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
-        && data.targetType is string && data.targetType in ['content', 'task', 'idea', 'calendar', 'member', 'category', 'settings', 'file']
+        && data.targetType is string && data.targetType in ['content', 'task', 'idea', 'calendar', 'member', 'category', 'settings', 'file', 'series', 'poll']
         && data.targetId is string && data.targetId.size() <= 128
         && data.targetTitle is string && data.targetTitle.size() <= 200
         && data.details is string && data.details.size() <= 600
@@ -666,6 +797,270 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidSeriesCoverImage(pic) {
+      return pic is string
+        && pic.size() <= 65000
+        && (
+          pic == ''
+          || (pic.size() <= 2048 && pic.matches('^https://.*$'))
+          || pic.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function isValidContentSeries(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'description',
+          'category',
+          'coverImage',
+          'assignedMemberUids',
+          'assignedMemberNames',
+          'postingSchedule',
+          'archived',
+          'createdByUid',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'description',
+          'category',
+          'coverImage',
+          'assignedMemberUids',
+          'assignedMemberNames',
+          'postingSchedule',
+          'archived',
+          'createdByUid',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.description is string && data.description.size() <= 2000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && isValidSeriesCoverImage(data.coverImage)
+        && data.assignedMemberUids is list && data.assignedMemberUids.size() <= 25
+        && (data.assignedMemberUids.size() == 0 || data.assignedMemberUids[0] is string)
+        && data.assignedMemberNames is list && data.assignedMemberNames.size() <= 25
+        && (data.assignedMemberNames.size() == 0 || data.assignedMemberNames[0] is string)
+        && data.postingSchedule is string && data.postingSchedule.size() >= 1 && data.postingSchedule.size() <= 120
+        && data.archived is bool
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSeriesEntry(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'seriesId',
+          'episodeNumber',
+          'title',
+          'description',
+          'status',
+          'targetDate',
+          'assignedMemberUids',
+          'assignedMemberNames',
+          'linkedContentId',
+          'linkedContentTitle',
+          'linkedCalendarId',
+          'linkedCalendarDate',
+          'notes',
+          'createdByUid',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'seriesId',
+          'episodeNumber',
+          'title',
+          'description',
+          'status',
+          'targetDate',
+          'assignedMemberUids',
+          'assignedMemberNames',
+          'linkedContentId',
+          'linkedContentTitle',
+          'linkedCalendarId',
+          'linkedCalendarDate',
+          'notes',
+          'createdByUid',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.seriesId is string && isValidId(data.seriesId)
+        && data.episodeNumber is int && data.episodeNumber >= 1 && data.episodeNumber <= 999
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.description is string && data.description.size() <= 1500
+        && data.status is string
+        && data.status in ['Planned', 'In Progress', 'For Review', 'Approved', 'Published', 'Cancelled']
+        && data.targetDate is string && data.targetDate.size() <= 10
+        && (data.targetDate == '' || data.targetDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))
+        && data.assignedMemberUids is list && data.assignedMemberUids.size() <= 25
+        && (data.assignedMemberUids.size() == 0 || data.assignedMemberUids[0] is string)
+        && data.assignedMemberNames is list && data.assignedMemberNames.size() <= 25
+        && (data.assignedMemberNames.size() == 0 || data.assignedMemberNames[0] is string)
+        && data.linkedContentId is string && data.linkedContentId.size() <= 128
+        && (data.linkedContentId == '' || isValidId(data.linkedContentId))
+        && data.linkedContentTitle is string && data.linkedContentTitle.size() <= 180
+        && data.linkedCalendarId is string && data.linkedCalendarId.size() <= 128
+        && (data.linkedCalendarId == '' || isValidId(data.linkedCalendarId))
+        && data.linkedCalendarDate is string && data.linkedCalendarDate.size() <= 10
+        && (data.linkedCalendarDate == '' || data.linkedCalendarDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))
+        && data.notes is string && data.notes.size() <= 1000
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPollOption(opt) {
+      return opt is map
+        && opt.keys().hasAll(['id', 'label'])
+        && opt.keys().hasOnly(['id', 'label', 'description'])
+        && opt.id is string && isValidId(opt.id)
+        && opt.label is string && opt.label.size() >= 1 && opt.label.size() <= 160
+        && (!('description' in opt) || (opt.description is string && opt.description.size() <= 400));
+    }
+
+    function isValidContentPoll(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'description',
+          'options',
+          'selectionMode',
+          'maxSelections',
+          'opensAt',
+          'deadlineAt',
+          'status',
+          'winningOptionId',
+          'winningOptionLabel',
+          'winnerNote',
+          'winnerAnnouncedAt',
+          'winnerAnnouncedByUid',
+          'winnerAnnouncedByName',
+          'closedAt',
+          'closedByUid',
+          'createdByUid',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'description',
+          'options',
+          'selectionMode',
+          'maxSelections',
+          'opensAt',
+          'deadlineAt',
+          'status',
+          'winningOptionId',
+          'winningOptionLabel',
+          'winnerNote',
+          'winnerAnnouncedAt',
+          'winnerAnnouncedByUid',
+          'winnerAnnouncedByName',
+          'closedAt',
+          'closedByUid',
+          'createdByUid',
+          'createdByName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.description is string && data.description.size() <= 2000
+        && data.options is list && data.options.size() >= 2 && data.options.size() <= 12
+        && isValidPollOption(data.options[0])
+        && isValidPollOption(data.options[1])
+        && data.selectionMode is string && data.selectionMode in ['single', 'multiple']
+        && data.maxSelections is int
+        && data.maxSelections >= 1 && data.maxSelections <= data.options.size()
+        && (data.selectionMode != 'single' || data.maxSelections == 1)
+        && data.opensAt is timestamp
+        && data.deadlineAt is timestamp
+        && data.deadlineAt > data.opensAt
+        && data.status is string && data.status in ['open', 'closed', 'archived']
+        && data.winningOptionId is string && data.winningOptionId.size() <= 128
+        && (data.winningOptionId == '' || isValidId(data.winningOptionId))
+        && data.winningOptionLabel is string && data.winningOptionLabel.size() <= 160
+        && data.winnerNote is string && data.winnerNote.size() <= 500
+        && data.winnerAnnouncedAt is string && data.winnerAnnouncedAt.size() <= 40
+        && data.winnerAnnouncedByUid is string && data.winnerAnnouncedByUid.size() <= 128
+        && (data.winnerAnnouncedByUid == '' || isValidId(data.winnerAnnouncedByUid))
+        && data.winnerAnnouncedByName is string && data.winnerAnnouncedByName.size() <= 120
+        && data.closedAt is string && data.closedAt.size() <= 40
+        && data.closedByUid is string && data.closedByUid.size() <= 128
+        && (data.closedByUid == '' || isValidId(data.closedByUid))
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPollVote(data, expectedId) {
+      return data.keys().hasAll([
+          'id',
+          'pollId',
+          'voterUid',
+          'voterName',
+          'voterRole',
+          'selectedOptionIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'pollId',
+          'voterUid',
+          'voterName',
+          'voterRole',
+          'selectedOptionIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == expectedId && isValidId(data.id)
+        && data.pollId is string && isValidId(data.pollId)
+        && data.voterUid is string && isValidId(data.voterUid)
+        && data.voterName is string && data.voterName.size() >= 1 && data.voterName.size() <= 120
+        && data.voterRole is string && data.voterRole in ['team_member', 'team_head', 'owner']
+        && data.selectedOptionIds is list && data.selectedOptionIds.size() >= 1 && data.selectedOptionIds.size() <= 12
+        && data.selectedOptionIds[0] is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function parentSeriesDoc(seriesId) {
+      return get(/databases/$(database)/documents/content_series/$(seriesId)).data;
+    }
+
+    function pollDoc(pollId) {
+      return get(/databases/$(database)/documents/content_polls/$(pollId)).data;
+    }
+
+    function isPollOpenForVoting(pollId, selectedIds) {
+      return exists(/databases/$(database)/documents/content_polls/$(pollId))
+        && pollDoc(pollId).status == 'open'
+        && request.time >= pollDoc(pollId).opensAt
+        && request.time < pollDoc(pollId).deadlineAt
+        && selectedIds.size() >= 1
+        && selectedIds.size() <= pollDoc(pollId).maxSelections
+        && (pollDoc(pollId).selectionMode != 'single' || selectedIds.size() == 1)
+        && selectedIds.toSet().size() == selectedIds.size();
+    }
+
     // 4. Users Collection (PII isolated; Role escalation blocked & Owner Governance enforced)
     match /users/{userId} {
       allow get: if isValidId(userId) && (
@@ -680,6 +1075,7 @@ service cloud.firestore {
         && 'authProvider' in incoming()
         && incoming().email == request.auth.token.email
         && (!('isOwner' in incoming()) || incoming().isOwner == false)
+        && (!('teamRoles' in incoming()) || incoming().teamRoles.size() == 0)
         && !('authorizationClaims' in incoming())
         && !('promotionNoticePending' in incoming())
         && !('promotedAt' in incoming())
@@ -724,16 +1120,13 @@ service cloud.firestore {
         );
 
       allow update: if isValidId(userId)
-        && isValidUserProfile(incoming(), userId)
-        && incoming().uid == existing().uid
-        && incoming().email == existing().email
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
+        && isValidUserProfileUpdate(incoming(), existing(), userId)
         && (
           // Action 1: Active user editing own basic profile details
           (
             isOwner(userId)
             && isActiveAccount()
+            && (!('uid' in existing()) || incoming().uid == existing().uid || existing().uid != userId)
             && incoming().role == existing().role
             && (
               (!('isOwner' in existing()) && !('isOwner' in incoming()))
@@ -760,11 +1153,16 @@ service cloud.firestore {
               || ('authProvider' in incoming() && incoming().authProvider == existing().authProvider)
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid',
+              'firstName',
+              'lastName',
+              'nickname',
               'fullName',
               'program',
               'section',
               'profilePicture',
               'schoolId',
+              'hasVisitedDashboard',
               'updatedAt'
             ])
           )
@@ -774,6 +1172,7 @@ service cloud.firestore {
             && isActiveAccount()
             && isEmailVerified()
             && request.auth.token.firebase.sign_in_provider == 'google.com'
+            && 'uid' in existing() && incoming().uid == existing().uid
             && existing().role == 'team_head'
             && incoming().role == 'team_head'
             && (
@@ -804,6 +1203,7 @@ service cloud.firestore {
           || (
             isOwner(userId)
             && isEligibleOwnerAuth()
+            && 'uid' in existing() && incoming().uid == existing().uid
             && existing().fullName == 'John Lloyd Romero'
             && (!('accountStatus' in existing()) || existing().accountStatus == 'Active')
             && !exists(/databases/$(database)/documents/system_config/owner)
@@ -839,6 +1239,7 @@ service cloud.firestore {
           || (
             isStaffAdmin()
             && userId != request.auth.uid
+            && 'uid' in existing() && incoming().uid == existing().uid
             && existing().role == 'team_member'
             && incoming().role == 'team_member'
             && (
@@ -873,20 +1274,24 @@ service cloud.firestore {
               'updatedAt'
             ])
           )
-          // Action 5: Owner-Only Governance (Edit Role between Team Member/Head, Disable/Reactivate non-Owner)
+          // Action 5: Owner-Only Governance (Edit Role between Team Member/Head, Disable/Reactivate, UID sync, or authorized profile fields on non-Owner)
           || (
             isOwnerRole()
             && userId != request.auth.uid
-            && existing().role != 'owner'
-            && (!('isOwner' in existing()) || existing().isOwner == false)
+            && (!('role' in existing()) || existing().role != 'owner')
+            && (!('isOwner' in existing()) || existing().isOwner != true)
             && incoming().role in ['team_member', 'team_head']
-            && incoming().isOwner == false
-            && incoming().isAdmin == (incoming().role == 'team_head')
+            && (!('isOwner' in incoming()) || incoming().isOwner == false)
             && (
-              !('authProvider' in existing())
-              || ('authProvider' in incoming() && incoming().authProvider == existing().authProvider)
+              !(
+                'role' in incoming().diff(existing()).affectedKeys()
+                || 'isAdmin' in incoming().diff(existing()).affectedKeys()
+              )
+              || !('isAdmin' in incoming())
+              || incoming().isAdmin == (incoming().role == 'team_head')
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid',
               'role',
               'isOwner',
               'isAdmin',
@@ -894,9 +1299,24 @@ service cloud.firestore {
               'promotionNoticePending',
               'promotedAt',
               'accountStatus',
+              'fullName',
               'program',
               'section',
+              'profilePicture',
+              'schoolId',
               'teamPosition',
+              'updatedAt'
+            ])
+          )
+          // Action 6: Owner-Only Professional Team Role Assignment (Writer, Editor, Videographer, Photographer)
+          || (
+            isOwnerRole()
+            && incoming().role == existing().role
+            && 'teamRoles' in incoming()
+            && isValidTeamRoles(incoming().teamRoles)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid',
+              'teamRoles',
               'updatedAt'
             ])
           )
@@ -905,12 +1325,15 @@ service cloud.firestore {
       allow delete: if isValidId(userId)
         && isOwnerRole()
         && userId != request.auth.uid
-        && existing().role != 'owner'
-        && (!('isOwner' in existing()) || existing().isOwner == false);
+        && (!('role' in existing()) || existing().role != 'owner')
+        && (!('isOwner' in existing()) || existing().isOwner != true);
 
       // User-scoped Google Drive destination preferences
       match /preferences/{prefId} {
-        allow get: if isValidId(userId) && isValidId(prefId) && prefId == 'drive' && isOwner(userId);
+        allow get: if isValidId(userId) && isValidId(prefId) && prefId == 'drive' && (
+          isOwner(userId)
+          || (isOwnerRole() && userId != request.auth.uid)
+        );
         allow list: if false;
         allow create, update: if isValidId(userId)
           && isValidId(prefId)
@@ -1285,6 +1708,151 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
 
       allow delete: if isValidId(notifId) && isStaffAdmin();
+    }
+
+    // 14. Content Series Collection (Owner/Team Head Managed; Active Team Readable)
+    match /content_series/{seriesId} {
+      allow get: if isValidId(seriesId) && isActiveAccount();
+      allow list: if isActiveAccount();
+
+      allow create: if isValidId(seriesId)
+        && isStaffAdmin()
+        && isValidContentSeries(incoming(), seriesId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(seriesId)
+        && isStaffAdmin()
+        && isValidContentSeries(incoming(), seriesId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdByName == existing().createdByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(seriesId) && isStaffAdmin();
+    }
+
+    // 15. Series Entries Collection (Episodes/Installments linked to Series, Content & Calendar)
+    match /series_entries/{entryId} {
+      allow get: if isValidId(entryId) && isActiveAccount();
+      allow list: if isActiveAccount();
+
+      allow create: if isValidId(entryId)
+        && isActiveAccount()
+        && isValidSeriesEntry(incoming(), entryId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/content_series/$(incoming().seriesId))
+        && parentSeriesDoc(incoming().seriesId).archived != true
+        && (
+          isStaffAdmin()
+          || (
+            request.auth.uid in parentSeriesDoc(incoming().seriesId).assignedMemberUids
+            && incoming().status in ['Planned', 'In Progress', 'For Review']
+          )
+        );
+
+      allow update: if isValidId(entryId)
+        && isActiveAccount()
+        && isValidSeriesEntry(incoming(), entryId)
+        && incoming().id == existing().id
+        && incoming().seriesId == existing().seriesId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdByName == existing().createdByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isStaffAdmin()
+          || (
+            exists(/databases/$(database)/documents/content_series/$(existing().seriesId))
+            && parentSeriesDoc(existing().seriesId).archived != true
+            && (
+              request.auth.uid in existing().assignedMemberUids
+              || request.auth.uid in parentSeriesDoc(existing().seriesId).assignedMemberUids
+            )
+            && existing().status in ['Planned', 'In Progress', 'For Review']
+            && incoming().status in ['Planned', 'In Progress', 'For Review']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'description',
+              'status',
+              'targetDate',
+              'linkedContentId',
+              'linkedContentTitle',
+              'linkedCalendarId',
+              'linkedCalendarDate',
+              'notes',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(entryId) && isStaffAdmin();
+    }
+
+    // 16. Content Voting Polls Collection (Owner/Team Head Managed; Active Team Readable)
+    match /content_polls/{pollId} {
+      allow get: if isValidId(pollId) && isActiveAccount();
+      allow list: if isActiveAccount();
+
+      allow create: if isValidId(pollId)
+        && isStaffAdmin()
+        && isValidContentPoll(incoming(), pollId)
+        && incoming().status == 'open'
+        && incoming().winningOptionId == ''
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(pollId)
+        && isStaffAdmin()
+        && isValidContentPoll(incoming(), pollId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdByName == existing().createdByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(pollId) && isStaffAdmin();
+    }
+
+    // 17. Poll Votes Collection (Keyed by {pollId}__{voterUid}; Enforces Voting Limits & Deadline Lock)
+    match /poll_votes/{voteId} {
+      allow get: if isValidId(voteId) && isActiveAccount();
+      allow list: if isActiveAccount();
+
+      allow create: if isValidId(voteId)
+        && isActiveAccount()
+        && isValidPollVote(incoming(), voteId)
+        && voteId == incoming().pollId + '__' + request.auth.uid
+        && incoming().voterUid == request.auth.uid
+        && incoming().voterRole == callerUserDoc().role
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isPollOpenForVoting(incoming().pollId, incoming().selectedOptionIds);
+
+      allow update: if isValidId(voteId)
+        && isActiveAccount()
+        && isValidPollVote(incoming(), voteId)
+        && voteId == existing().pollId + '__' + request.auth.uid
+        && existing().voterUid == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().pollId == existing().pollId
+        && incoming().voterUid == existing().voterUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'selectedOptionIds',
+          'voterName',
+          'voterRole',
+          'updatedAt'
+        ])
+        && isPollOpenForVoting(existing().pollId, incoming().selectedOptionIds);
+
+      allow delete: if isValidId(voteId) && isStaffAdmin();
     }
   }
 }

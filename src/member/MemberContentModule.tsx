@@ -8,6 +8,7 @@ import {
   FileText,
   FolderOpen,
   Image as ImageIcon,
+  Layers,
   Link2,
   Loader2,
   Plus,
@@ -33,6 +34,11 @@ interface MemberContentModuleProps {
   initialSelectedContentId?: string | null;
   initialOpenCreateForm?: boolean;
   onClearInitialTriggers?: () => void;
+  seriesLinkByContentId?: Record<
+    string,
+    { seriesName: string; episodeNumber: number; status: string }
+  >;
+  onOpenSeries?: () => void;
 }
 
 type ContentFilter = 'All' | ContentEntryStatus;
@@ -82,6 +88,8 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
   initialSelectedContentId,
   initialOpenCreateForm,
   onClearInitialTriggers,
+  seriesLinkByContentId,
+  onOpenSeries,
 }) => {
   const [filter, setFilter] = useState<ContentFilter>('All');
   const [searchTerm, setSearchTerm] = useState('');
@@ -697,6 +705,31 @@ export const MemberContentModule: React.FC<MemberContentModuleProps> = ({
                     <h2 className="font-editorial text-xl font-semibold text-[#141D17]">
                       {selectedContent.title}
                     </h2>
+                    {seriesLinkByContentId?.[selectedContent.id] && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[#0F401D]">
+                        <span className="inline-flex items-center gap-1.5 rounded border border-[#C7DEC9] bg-[#F2F7F3] px-2 py-0.5 font-medium">
+                          <Layers className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            Part of Series:{' '}
+                            {seriesLinkByContentId[selectedContent.id].seriesName}{' '}
+                            · Ep.{' '}
+                            {
+                              seriesLinkByContentId[selectedContent.id]
+                                .episodeNumber
+                            }
+                          </span>
+                        </span>
+                        {onOpenSeries && (
+                          <button
+                            type="button"
+                            onClick={onOpenSeries}
+                            className="font-semibold text-[#0F401D] underline hover:text-[#0A2E14]"
+                          >
+                            Open Series Manager
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {!isLocked && selectedContent.status === 'Draft' && (

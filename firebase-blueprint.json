@@ -12,6 +12,22 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Firebase Authentication user UID."
         },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "lastName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "User-chosen nickname used for personalized dashboard greetings."
+        },
         "fullName": {
           "type": "string",
           "minLength": 2,
@@ -47,6 +63,14 @@
         "role": {
           "type": "string",
           "enum": ["team_member", "team_head", "owner"]
+        },
+        "teamRoles": {
+          "type": "array",
+          "description": "Owner-assigned professional team roles (Writer, Editor, Videographer, Photographer). Does not grant administrative portal access."
+        },
+        "hasVisitedDashboard": {
+          "type": "boolean",
+          "description": "Tracks whether the user has completed their initial personalized dashboard welcome."
         },
         "authProvider": {
           "type": "string",
@@ -96,6 +120,9 @@
       },
       "required": [
         "uid",
+        "firstName",
+        "lastName",
+        "nickname",
         "fullName",
         "email",
         "program",
@@ -403,7 +430,7 @@
         "action": { "type": "string", "minLength": 2, "maxLength": 120 },
         "targetType": {
           "type": "string",
-          "enum": ["content", "task", "idea", "calendar", "member", "category", "settings", "file"]
+          "enum": ["content", "task", "idea", "calendar", "member", "category", "settings", "file", "series", "poll"]
         },
         "targetId": { "type": "string", "minLength": 0, "maxLength": 128 },
         "targetTitle": { "type": "string", "minLength": 0, "maxLength": 200 },
@@ -475,6 +502,165 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["maxTeamHeads", "updatedByUid", "updatedAt"]
+    },
+    "ContentSeriesDoc": {
+      "title": "ContentSeriesDoc",
+      "description": "Recurring CAS content series metadata, schedule, cover image, and team assignments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "coverImage": { "type": "string", "minLength": 0, "maxLength": 65000 },
+        "assignedMemberUids": { "type": "array" },
+        "assignedMemberNames": { "type": "array" },
+        "postingSchedule": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "archived": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "category",
+        "coverImage",
+        "assignedMemberUids",
+        "assignedMemberNames",
+        "postingSchedule",
+        "archived",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SeriesEntryDoc": {
+      "title": "SeriesEntryDoc",
+      "description": "Individual episode or installment belonging to a CAS content series, optionally linked to Content Management and Content Calendar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seriesId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "episodeNumber": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "status": {
+          "type": "string",
+          "enum": ["Planned", "In Progress", "For Review", "Approved", "Published", "Cancelled"]
+        },
+        "targetDate": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "assignedMemberUids": { "type": "array" },
+        "assignedMemberNames": { "type": "array" },
+        "linkedContentId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "linkedContentTitle": { "type": "string", "minLength": 0, "maxLength": 180 },
+        "linkedCalendarId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "linkedCalendarDate": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "seriesId",
+        "episodeNumber",
+        "title",
+        "description",
+        "status",
+        "targetDate",
+        "assignedMemberUids",
+        "assignedMemberNames",
+        "linkedContentId",
+        "linkedContentTitle",
+        "linkedCalendarId",
+        "linkedCalendarDate",
+        "notes",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContentPollDoc": {
+      "title": "ContentPollDoc",
+      "description": "Team voting poll for proposed CAS content ideas, topics, and campaign concepts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "options": { "type": "array" },
+        "selectionMode": { "type": "string", "enum": ["single", "multiple"] },
+        "maxSelections": { "type": "integer", "minimum": 1 },
+        "opensAt": { "type": "string", "format": "date-time" },
+        "deadlineAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["open", "closed", "archived"] },
+        "winningOptionId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "winningOptionLabel": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "winnerNote": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "winnerAnnouncedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "winnerAnnouncedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "winnerAnnouncedByName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "closedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "closedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "description",
+        "options",
+        "selectionMode",
+        "maxSelections",
+        "opensAt",
+        "deadlineAt",
+        "status",
+        "winningOptionId",
+        "winningOptionLabel",
+        "winnerNote",
+        "winnerAnnouncedAt",
+        "winnerAnnouncedByUid",
+        "winnerAnnouncedByName",
+        "closedAt",
+        "closedByUid",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PollVoteDoc": {
+      "title": "PollVoteDoc",
+      "description": "Per-user vote submission keyed by {pollId}__{voterUid} to enforce selection limits and deadline locks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pollId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "voterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "voterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "voterRole": { "type": "string", "enum": ["team_member", "team_head", "owner"] },
+        "selectedOptionIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "pollId",
+        "voterUid",
+        "voterName",
+        "voterRole",
+        "selectedOptionIds",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -529,6 +715,22 @@
     "/notifications/{notifId}": {
       "schema": { "$ref": "#/entities/MemberNotificationDoc" },
       "description": "User-targeted notifications for reviews and task assignments."
+    },
+    "/content_series/{seriesId}": {
+      "schema": { "$ref": "#/entities/ContentSeriesDoc" },
+      "description": "Recurring CAS content series definitions and cover metadata."
+    },
+    "/series_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/SeriesEntryDoc" },
+      "description": "Episodes/installments belonging to content series and linked to Content Management and Calendar."
+    },
+    "/content_polls/{pollId}": {
+      "schema": { "$ref": "#/entities/ContentPollDoc" },
+      "description": "Content voting polls for topics, ideas, and campaigns."
+    },
+    "/poll_votes/{voteId}": {
+      "schema": { "$ref": "#/entities/PollVoteDoc" },
+      "description": "Per-user ballot submissions keyed by {pollId}__{voterUid}."
     }
   }
 }

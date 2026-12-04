@@ -61,8 +61,20 @@ export type CasProgram = 'BACOMM' | 'BSSW';
 export type CasAccountRole = 'team_member' | 'team_head' | 'owner';
 export type AuthProviderType = 'password' | 'google.com';
 
+export const CAS_TEAM_ROLES = [
+  'Writer',
+  'Editor',
+  'Videographer',
+  'Photographer',
+] as const;
+
+export type CasTeamRole = (typeof CAS_TEAM_ROLES)[number];
+
 export interface UserProfile {
   uid: string;
+  firstName?: string;
+  lastName?: string;
+  nickname?: string;
   fullName: string;
   email: string;
   program: CasProgram;
@@ -70,6 +82,8 @@ export interface UserProfile {
   profilePicture: string;
   schoolId: string;
   role: CasAccountRole;
+  teamRoles?: CasTeamRole[];
+  hasVisitedDashboard?: boolean;
   isOwner?: boolean;
   isAdmin?: boolean;
   accountStatus?: 'Active' | 'Suspended';
@@ -80,6 +94,54 @@ export interface UserProfile {
   promotedAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export function composeFullName(firstName: string, lastName: string): string {
+  return `${firstName.trim()} ${lastName.trim()}`.replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+export function isUserProfileComplete(profile?: UserProfile | null): boolean {
+  return Boolean(
+    profile &&
+      profile.firstName?.trim() &&
+      profile.lastName?.trim() &&
+      profile.nickname?.trim()
+  );
+}
+
+export function deriveSuggestedNamesFromFullName(fullName?: string): {
+  firstName: string;
+  lastName: string;
+} {
+  const cleaned = (fullName || '').trim().replace(/\s+/g, ' ');
+  if (!cleaned || cleaned.includes('@')) {
+    return { firstName: '', lastName: '' };
+  }
+  const parts = cleaned.split(' ').filter(Boolean);
+  if (parts.length <= 1) {
+    return { firstName: parts[0] || '', lastName: '' };
+  }
+  return {
+    firstName: parts.slice(0, -1).join(' '),
+    lastName: parts[parts.length - 1],
+  };
+}
+
+export function normalizeTeamRoles(roles?: unknown): CasTeamRole[] {
+  if (!Array.isArray(roles)) return [];
+  const allowed = new Set<CasTeamRole>(CAS_TEAM_ROLES);
+  const seen = new Set<CasTeamRole>();
+  const result: CasTeamRole[] = [];
+  for (const item of roles) {
+    if (typeof item === 'string' && allowed.has(item as CasTeamRole)) {
+      const role = item as CasTeamRole;
+      if (!seen.has(role)) {
+        seen.add(role);
+        result.push(role);
+      }
+    }
+  }
+  return result;
 }
 
 export function isOwnerProfile(profile?: UserProfile | null): boolean {
@@ -236,7 +298,9 @@ async function testFirestoreConnection() {
 void testFirestoreConnection();
 
 export interface RegistrationFormInput {
-  fullName: string;
+  firstName: string;
+  lastName: string;
+  nickname: string;
   program: CasProgram;
   section: string;
   schoolId: string;
@@ -507,6 +571,63 @@ export async function uploadProfilePicture(
   }
 }
 
+export async function compressSeriesCoverImage(file: File): Promise<string> {
+  if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+    throw new Error('Cover image must be a JPG, PNG, or WEBP image.');
+  }
+  if (file.size > MAX_PROFILE_IMAGE_BYTES) {
+    throw new Error('Cover image must be 5 MB or smaller.');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () =>
+        reject(new Error('Unable to read the selected cover image.'));
+      image.src = objectUrl;
+    });
+
+    const renderDataUrl = (maxDim: number, mime: string, quality: number) => {
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Unable to process cover image.');
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      return canvas.toDataURL(mime, quality);
+    };
+
+    const candidates = [
+      renderDataUrl(560, 'image/webp', 0.8),
+      renderDataUrl(480, 'image/jpeg', 0.78),
+      renderDataUrl(360, 'image/jpeg', 0.7),
+      renderDataUrl(280, 'image/jpeg', 0.62),
+    ];
+
+    const validDataUrl = candidates.find(
+      (url) =>
+        /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(url) &&
+        url.length <= 62000
+    );
+
+    if (!validDataUrl) {
+      throw new Error(
+        'Selected cover image is too complex to compress. Please choose a simpler or smaller image.'
+      );
+    }
+    return validDataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   const path = `users/${uid}`;
   try {
@@ -515,7 +636,7 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
       setActiveDiagnosticRole('unregistered');
       return null;
     }
-    const profile = snap.data() as UserProfile;
+    const profile = { ...(snap.data() as UserProfile), uid: snap.id };
     setActiveDiagnosticRole(profile.role);
     return profile;
   } catch (error) {
@@ -537,7 +658,7 @@ export function subscribeToUserProfile(
         onProfile(null);
         return;
       }
-      const profile = snap.data() as UserProfile;
+      const profile = { ...(snap.data() as UserProfile), uid: snap.id };
       setActiveDiagnosticRole(profile.role);
       onProfile(profile);
     },
@@ -563,6 +684,24 @@ async function createTeamMemberProfileDirect(
   precomputedPictureUrl?: string
 ): Promise<UserProfile> {
   const path = `users/${user.uid}`;
+  const firstName = input.firstName.trim().slice(0, 60);
+  const lastName = input.lastName.trim().slice(0, 60);
+  const nickname = input.nickname.trim().slice(0, 40);
+  const fullName = composeFullName(firstName, lastName);
+
+  if (firstName.length < 1 || firstName.length > 60) {
+    throw new Error('First Name must be between 1 and 60 characters.');
+  }
+  if (lastName.length < 1 || lastName.length > 60) {
+    throw new Error('Last Name must be between 1 and 60 characters.');
+  }
+  if (nickname.length < 1 || nickname.length > 40) {
+    throw new Error('Nickname must be between 1 and 40 characters.');
+  }
+  if (fullName.length < 2 || fullName.length > 120) {
+    throw new Error('First Name and Last Name combined must be at least 2 characters.');
+  }
+
   const profilePictureUrl =
     precomputedPictureUrl !== undefined
       ? precomputedPictureUrl
@@ -573,13 +712,18 @@ async function createTeamMemberProfileDirect(
   const nowIso = new Date().toISOString();
   const baseProfile: Omit<UserProfile, 'createdAt' | 'updatedAt'> = {
     uid: user.uid,
-    fullName: input.fullName.trim(),
+    firstName,
+    lastName,
+    nickname,
+    fullName,
     email: (user.email || '').trim(),
     program: input.program,
     section: input.section.trim(),
     profilePicture: profilePictureUrl,
     schoolId: input.schoolId.trim(),
     role: 'team_member',
+    teamRoles: [],
+    hasVisitedDashboard: false,
     isOwner: false,
     isAdmin: false,
     accountStatus: 'Active',
@@ -623,13 +767,25 @@ export async function registerTeamMemberProfile(
 export async function registerWithEmailPassword(
   input: ManualRegistrationInput
 ): Promise<UserProfile> {
-  const trimmedName = input.fullName.trim();
+  const firstName = input.firstName.trim();
+  const lastName = input.lastName.trim();
+  const nickname = input.nickname.trim();
+  const trimmedName = composeFullName(firstName, lastName);
   const trimmedSection = input.section.trim();
   const trimmedSchoolId = input.schoolId.trim();
   const trimmedEmail = input.email.trim();
 
+  if (firstName.length < 1 || firstName.length > 60) {
+    throw new Error('First Name must be between 1 and 60 characters.');
+  }
+  if (lastName.length < 1 || lastName.length > 60) {
+    throw new Error('Last Name must be between 1 and 60 characters.');
+  }
+  if (nickname.length < 1 || nickname.length > 40) {
+    throw new Error('Nickname must be between 1 and 40 characters.');
+  }
   if (trimmedName.length < 2 || trimmedName.length > 120) {
-    throw new Error('Full Name must be between 2 and 120 characters.');
+    throw new Error('First Name and Last Name combined must be between 2 and 120 characters.');
   }
   if (input.program !== 'BACOMM' && input.program !== 'BSSW') {
     throw new Error('Program must be either BACOMM or BSSW.');
@@ -672,7 +828,9 @@ export async function registerWithEmailPassword(
     return await createTeamMemberProfileDirect(
       createdUser,
       {
-        fullName: trimmedName,
+        firstName,
+        lastName,
+        nickname,
         program: input.program,
         section: trimmedSection,
         schoolId: trimmedSchoolId,
@@ -881,12 +1039,24 @@ export async function registerTeamHeadAccount(
     );
   }
 
-  const trimmedName = input.fullName.trim();
+  const firstName = input.firstName.trim().slice(0, 60);
+  const lastName = input.lastName.trim().slice(0, 60);
+  const nickname = input.nickname.trim().slice(0, 40);
+  const trimmedName = composeFullName(firstName, lastName);
   const trimmedSection = input.section.trim();
   const trimmedSchoolId = input.schoolId.trim();
 
+  if (firstName.length < 1 || firstName.length > 60) {
+    throw new Error('First Name must be between 1 and 60 characters.');
+  }
+  if (lastName.length < 1 || lastName.length > 60) {
+    throw new Error('Last Name must be between 1 and 60 characters.');
+  }
+  if (nickname.length < 1 || nickname.length > 40) {
+    throw new Error('Nickname must be between 1 and 40 characters.');
+  }
   if (trimmedName.length < 2 || trimmedName.length > 120) {
-    throw new Error('Full Name must be between 2 and 120 characters.');
+    throw new Error('First Name and Last Name combined must be between 2 and 120 characters.');
   }
   if (input.program !== 'BACOMM' && input.program !== 'BSSW') {
     throw new Error('Program must be either BACOMM or BSSW.');
@@ -915,6 +1085,9 @@ export async function registerTeamHeadAccount(
 
   const createdProfile: UserProfile = {
     uid: user.uid,
+    firstName,
+    lastName,
+    nickname,
     fullName: trimmedName,
     email: (user.email || '').trim(),
     program: input.program,
@@ -922,6 +1095,8 @@ export async function registerTeamHeadAccount(
     profilePicture,
     schoolId: trimmedSchoolId,
     role: 'team_head',
+    teamRoles: [],
+    hasVisitedDashboard: false,
     isOwner: false,
     isAdmin: true,
     accountStatus: 'Active',
@@ -1481,6 +1656,9 @@ export async function updateUserRoleAsOwner(
         promotionNoticePending: promotedNow ? true : false,
         updatedAt: serverTimestamp(),
       };
+      if (targetData.uid !== targetUid) {
+        rolePatch.uid = targetUid;
+      }
       if (promotedNow) {
         rolePatch.promotedAt = serverTimestamp();
       }
@@ -1776,14 +1954,29 @@ export async function updateUserStatusAdmin(
         });
       }
 
-      tx.update(targetRef, {
+      const statusPatch: Record<string, unknown> = {
         accountStatus,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (actorIsOwner) {
+        statusPatch.isOwner = false;
+        statusPatch.isAdmin = targetData.role === 'team_head';
+        if (targetData.uid !== targetUid) {
+          statusPatch.uid = targetUid;
+        }
+      }
+
+      tx.update(targetRef, statusPatch);
 
       updatedProfile = {
         ...targetData,
         uid: targetUid,
+        ...(actorIsOwner
+          ? {
+              isOwner: false,
+              isAdmin: targetData.role === 'team_head',
+            }
+          : {}),
         accountStatus,
         updatedAt: new Date().toISOString(),
       };
@@ -1859,5 +2052,152 @@ export async function setTeamHeadRegistrationOpen(
     return open;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path, actor.role);
+  }
+}
+
+export async function completeLegacyUserProfile(
+  profile: UserProfile,
+  input: {
+    firstName: string;
+    lastName: string;
+    nickname: string;
+  }
+): Promise<UserProfile> {
+  const firstName = input.firstName.trim().slice(0, 60);
+  const lastName = input.lastName.trim().slice(0, 60);
+  const nickname = input.nickname.trim().slice(0, 40);
+  const fullName = composeFullName(firstName, lastName);
+
+  if (firstName.length < 1 || firstName.length > 60) {
+    throw new Error('First Name is required (1 to 60 characters).');
+  }
+  if (lastName.length < 1 || lastName.length > 60) {
+    throw new Error('Last Name is required (1 to 60 characters).');
+  }
+  if (nickname.length < 1 || nickname.length > 40) {
+    throw new Error('Nickname is required (1 to 40 characters).');
+  }
+  if (fullName.length < 2 || fullName.length > 120) {
+    throw new Error('First Name and Last Name combined must be at least 2 characters.');
+  }
+
+  const path = `users/${profile.uid}`;
+  try {
+    await updateDoc(doc(db, 'users', profile.uid), {
+      uid: profile.uid,
+      firstName,
+      lastName,
+      nickname,
+      fullName,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...profile,
+      firstName,
+      lastName,
+      nickname,
+      fullName,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path, profile.role);
+  }
+}
+
+export async function markDashboardGreetingVisited(
+  uid: string
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      uid,
+      hasVisitedDashboard: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking first-visit marker sync
+  }
+}
+
+export async function updateUserTeamRolesAsOwner(
+  user: User,
+  targetUid: string,
+  teamRoles: CasTeamRole[]
+): Promise<UserProfile> {
+  const normalizedRoles = normalizeTeamRoles(teamRoles);
+
+  try {
+    const ownerProfile = await getUserProfile(user.uid);
+    if (!isOwnerProfile(ownerProfile)) {
+      throw new Error(
+        'Only the verified CAS Content Hub Owner may assign or modify professional team roles.'
+      );
+    }
+
+    const targetRef = doc(db, 'users', targetUid);
+    let updatedProfile: UserProfile | null = null;
+
+    await runTransaction(db, async (tx) => {
+      const targetSnap = await tx.get(targetRef);
+      if (!targetSnap.exists()) {
+        throw new Error('Target user profile not found.');
+      }
+
+      const targetData = targetSnap.data() as UserProfile;
+      const rolePatch: Record<string, unknown> = {
+        teamRoles: normalizedRoles,
+        updatedAt: serverTimestamp(),
+      };
+      if (targetData.uid !== targetUid) {
+        rolePatch.uid = targetUid;
+      }
+
+      tx.update(targetRef, rolePatch);
+
+      updatedProfile = {
+        ...targetData,
+        uid: targetUid,
+        teamRoles: normalizedRoles,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    if (!updatedProfile) {
+      throw new Error('Unable to update professional team roles.');
+    }
+
+    await writeGovernanceActivityLog(
+      {
+        uid: user.uid,
+        fullName: ownerProfile!.fullName,
+        role: 'owner',
+      },
+      {
+        action: 'Updated professional team roles',
+        targetType: 'member',
+        targetId: targetUid,
+        targetTitle: (updatedProfile as UserProfile).fullName || targetUid,
+        details:
+          normalizedRoles.length > 0
+            ? `Assigned roles: ${normalizedRoles.join(', ')}`
+            : 'Cleared assigned professional team roles',
+      }
+    ).catch(() => undefined);
+
+    return updatedProfile;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      !error.message.startsWith('{') &&
+      !error.message.includes('Missing or insufficient permissions') &&
+      !error.message.includes('permission-denied')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `users/${targetUid}`,
+      'owner'
+    );
   }
 }

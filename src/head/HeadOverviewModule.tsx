@@ -8,7 +8,7 @@ import {
   Lightbulb,
   Users,
 } from 'lucide-react';
-import { UserProfile } from '../services/firebaseClient';
+import { normalizeTeamRoles, UserProfile } from '../services/firebaseClient';
 import { todayISODate } from '../services/memberFirestore';
 import {
   ActivityLogDoc,
@@ -23,6 +23,7 @@ import { HeadNavSection } from './HeadWorkspaceShell';
 
 interface HeadOverviewModuleProps {
   profile: UserProfile;
+  greetingMode: 'first' | 'returning';
   users: ManagedUserProfile[];
   tasks: HeadTaskDoc[];
   contents: HeadContentEntryDoc[];
@@ -38,6 +39,7 @@ interface HeadOverviewModuleProps {
 
 export const HeadOverviewModule: React.FC<HeadOverviewModuleProps> = ({
   profile,
+  greetingMode,
   users,
   tasks,
   contents,
@@ -50,7 +52,8 @@ export const HeadOverviewModule: React.FC<HeadOverviewModuleProps> = ({
   onQuickCreateTask,
   onQuickAddCalendarActivity,
 }) => {
-  const firstName = profile.fullName.trim().split(/\s+/)[0] || profile.fullName;
+  const savedNickname = profile.nickname?.trim() || '';
+  const assignedTeamRoles = normalizeTeamRoles(profile.teamRoles);
   const today = todayISODate();
 
   const teamMembers = useMemo(
@@ -210,9 +213,16 @@ export const HeadOverviewModule: React.FC<HeadOverviewModuleProps> = ({
           <div>
             <p className="text-xs font-semibold tracking-wide text-[#6B1422]">
               CAS Social Media Team · Administrative Workspace
+              {assignedTeamRoles.length > 0
+                ? ` · ${assignedTeamRoles.join(', ')}`
+                : ''}
             </p>
             <h1 className="mt-1 font-editorial text-2xl font-semibold text-[#141D17] sm:text-3xl">
-              Welcome back, {firstName}!
+              {savedNickname
+                ? greetingMode === 'first'
+                  ? `Welcome, ${savedNickname}!`
+                  : `Welcome back, ${savedNickname}!`
+                : 'Complete your profile to continue'}
             </h1>
             <p className="mt-1 text-sm text-[#424E46]">
               Here&apos;s an overview of your CAS Social Media Team&apos;s activities and progress.

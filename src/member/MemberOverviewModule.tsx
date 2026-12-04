@@ -8,7 +8,7 @@ import {
   Lightbulb,
   Plus,
 } from 'lucide-react';
-import { UserProfile } from '../services/firebaseClient';
+import { normalizeTeamRoles, UserProfile } from '../services/firebaseClient';
 import {
   CalendarActivityDoc,
   ContentEntryDoc,
@@ -20,6 +20,7 @@ import { MemberNavSection } from './MemberWorkspaceShell';
 
 interface MemberOverviewModuleProps {
   profile: UserProfile;
+  greetingMode: 'first' | 'returning';
   tasks: MemberTaskDoc[];
   contents: ContentEntryDoc[];
   ideas: ContentIdeaDoc[];
@@ -31,6 +32,7 @@ interface MemberOverviewModuleProps {
 
 export const MemberOverviewModule: React.FC<MemberOverviewModuleProps> = ({
   profile,
+  greetingMode,
   tasks,
   contents,
   ideas,
@@ -39,8 +41,8 @@ export const MemberOverviewModule: React.FC<MemberOverviewModuleProps> = ({
   onQuickCreateContent,
   onQuickSubmitIdea,
 }) => {
-  const firstName =
-    profile.fullName.trim().split(/\s+/)[0] || profile.fullName;
+  const savedNickname = profile.nickname?.trim() || '';
+  const assignedTeamRoles = normalizeTeamRoles(profile.teamRoles);
   const today = todayISODate();
 
   const activeTasks = tasks.filter((t) => t.status !== 'Completed');
@@ -95,9 +97,16 @@ export const MemberOverviewModule: React.FC<MemberOverviewModuleProps> = ({
         <div>
           <p className="text-xs font-semibold tracking-wide text-[#6B1422]">
             {profile.program} · Section {profile.section}
+            {assignedTeamRoles.length > 0
+              ? ` · ${assignedTeamRoles.join(', ')}`
+              : ''}
           </p>
           <h1 className="mt-1.5 font-editorial text-2xl font-semibold text-[#141D17] sm:text-3xl">
-            Welcome back, {firstName}!
+            {savedNickname
+              ? greetingMode === 'first'
+                ? `Welcome, ${savedNickname}!`
+                : `Welcome back, ${savedNickname}!`
+              : 'Complete your profile to continue'}
           </h1>
           <p className="mt-1.5 text-sm text-[#424E46]">
             Here&apos;s what&apos;s happening with your CAS Social Media Team activities.

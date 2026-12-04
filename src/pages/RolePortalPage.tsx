@@ -614,7 +614,12 @@ export const RolePortalPage: React.FC<RolePortalPageProps> = ({
               <FirstTimeRegistrationForm
                 portalKind={portalKind}
                 verifiedEmail={pendingUser.email || ''}
-                initialFullName={pendingUser.displayName || ''}
+                initialFullName={
+                  pendingUser.displayName &&
+                  !pendingUser.displayName.includes('@')
+                    ? pendingUser.displayName
+                    : ''
+                }
                 accountLabel={
                   inferAuthProvider(pendingUser) === 'google.com'
                     ? 'Signed in Google Account'
