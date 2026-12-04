@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import {
   CasProgram,
-  normalizeTeamRoles,
   UserProfile,
 } from '../services/firebaseClient';
 import {
@@ -97,8 +96,7 @@ export const HeadTeamModule: React.FC<HeadTeamModuleProps> = ({
           (u.nickname || '').toLowerCase().includes(q) ||
           u.email.toLowerCase().includes(q) ||
           u.section.toLowerCase().includes(q) ||
-          u.schoolId.toLowerCase().includes(q) ||
-          normalizeTeamRoles(u.teamRoles).join(' ').toLowerCase().includes(q)
+          u.schoolId.toLowerCase().includes(q)
         );
       }
       return true;
@@ -297,11 +295,6 @@ export const HeadTeamModule: React.FC<HeadTeamModuleProps> = ({
                             <p className="truncate text-[11px] text-[#5B665F]">
                               {u.email}
                             </p>
-                            {normalizeTeamRoles(u.teamRoles).length > 0 && (
-                              <p className="mt-0.5 truncate text-[11px] font-medium text-[#0F401D]">
-                                {normalizeTeamRoles(u.teamRoles).join(' · ')}
-                              </p>
-                            )}
                           </div>
                         </div>
                       </td>
@@ -379,22 +372,6 @@ export const HeadTeamModule: React.FC<HeadTeamModuleProps> = ({
                     School ID: {selectedMember.schoolId} · Joined{' '}
                     {formatFirestoreTimestamp(selectedMember.createdAt)}
                   </p>
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    {normalizeTeamRoles(selectedMember.teamRoles).length > 0 ? (
-                      normalizeTeamRoles(selectedMember.teamRoles).map((r) => (
-                        <span
-                          key={r}
-                          className="inline-flex items-center rounded border border-[#C7DEC9] bg-[#F2F7F3] px-2 py-0.5 text-[11px] font-medium text-[#0F401D]"
-                        >
-                          {r}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="text-[11px] text-[#5B665F]">
-                        No professional team roles assigned (Owner-managed)
-                      </span>
-                    )}
-                  </div>
                 </div>
               </div>
 

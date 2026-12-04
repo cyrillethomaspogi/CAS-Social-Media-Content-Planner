@@ -8,7 +8,7 @@ import {
   Lightbulb,
   Plus,
 } from 'lucide-react';
-import { normalizeTeamRoles, UserProfile } from '../services/firebaseClient';
+import { UserProfile } from '../services/firebaseClient';
 import {
   CalendarActivityDoc,
   ContentEntryDoc,
@@ -42,7 +42,6 @@ export const MemberOverviewModule: React.FC<MemberOverviewModuleProps> = ({
   onQuickSubmitIdea,
 }) => {
   const savedNickname = profile.nickname?.trim() || '';
-  const assignedTeamRoles = normalizeTeamRoles(profile.teamRoles);
   const today = todayISODate();
 
   const activeTasks = tasks.filter((t) => t.status !== 'Completed');
@@ -97,9 +96,6 @@ export const MemberOverviewModule: React.FC<MemberOverviewModuleProps> = ({
         <div>
           <p className="text-xs font-semibold tracking-wide text-[#6B1422]">
             {profile.program} · Section {profile.section}
-            {assignedTeamRoles.length > 0
-              ? ` · ${assignedTeamRoles.join(', ')}`
-              : ''}
           </p>
           <h1 className="mt-1.5 font-editorial text-2xl font-semibold text-[#141D17] sm:text-3xl">
             {savedNickname

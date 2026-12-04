@@ -23,7 +23,6 @@ import {
 import { CasHubLogo } from '../components/CasHubLogo';
 import {
   isOwnerProfile,
-  normalizeTeamRoles,
   UserProfile,
 } from '../services/firebaseClient';
 
@@ -230,11 +229,6 @@ export const HeadWorkspaceShell: React.FC<HeadWorkspaceShellProps> = ({
                 <p className="truncate text-[11px] font-medium text-[#0F401D]">
                   {profile.program} · Section {profile.section}
                 </p>
-                {normalizeTeamRoles(profile.teamRoles).length > 0 && (
-                  <p className="truncate text-[10px] font-medium text-[#5B665F]">
-                    {normalizeTeamRoles(profile.teamRoles).join(' · ')}
-                  </p>
-                )}
               </div>
             </div>
 

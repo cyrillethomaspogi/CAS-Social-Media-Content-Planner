@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Briefcase,
   Check,
   CheckCircle2,
   Copy,
@@ -22,16 +21,17 @@ import {
 } from 'lucide-react';
 import {
   auth,
-  CAS_TEAM_ROLES,
-  CasTeamRole,
+  CasProgram,
   deleteUserAccountAsOwner,
+  deriveSuggestedNamesFromFullName,
   fetchOwnerAdminOverview,
-  normalizeTeamRoles,
+  formatFirestoreErrorMessage,
+  OperationType,
   OwnerAdminOverviewResponse,
   updateTeamHeadLimit,
+  updateUserProfileAsOwner,
   updateUserRoleAsOwner,
   updateUserStatusAdmin,
-  updateUserTeamRolesAsOwner,
   UserProfile,
 } from '../services/firebaseClient';
 
@@ -71,14 +71,6 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
     'team_member' | 'team_head'
   >('team_member');
 
-  // Edit Professional Team Roles modal state (Owner-only)
-  const [teamRolesTarget, setTeamRolesTarget] = useState<UserProfile | null>(
-    null
-  );
-  const [teamRolesSelection, setTeamRolesSelection] = useState<CasTeamRole[]>(
-    []
-  );
-
   // Option A: Share Google Sign-In Link modal after promotion
   const [promotedShareTarget, setPromotedShareTarget] =
     useState<UserProfile | null>(null);
@@ -86,6 +78,29 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
 
   // Delete Account modal state
   const [deleteTarget, setDeleteTarget] = useState<UserProfile | null>(null);
+
+  // Edit Authorized Profile modal state (Owner-only)
+  const [editProfileTarget, setEditProfileTarget] =
+    useState<UserProfile | null>(null);
+  const [editFirstName, setEditFirstName] = useState('');
+  const [editLastName, setEditLastName] = useState('');
+  const [editNickname, setEditNickname] = useState('');
+  const [editProgram, setEditProgram] = useState<CasProgram>('BACOMM');
+  const [editSection, setEditSection] = useState('');
+  const [editSchoolId, setEditSchoolId] = useState('');
+  const [editTeamPosition, setEditTeamPosition] = useState('');
+
+  const formatActionError = (
+    err: unknown,
+    fallback: string,
+    op: OperationType = OperationType.UPDATE,
+    path = 'users'
+  ) =>
+    formatFirestoreErrorMessage(err, {
+      operationType: op,
+      path,
+      currentRole: 'owner',
+    }) || fallback;
 
   const loadOverview = useCallback(async () => {
     const user = auth.currentUser;
@@ -98,9 +113,12 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
       setLimitInput(String(data.maxTeamHeads));
     } catch (err: unknown) {
       setLoadError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load Owner administration overview.'
+        formatActionError(
+          err,
+          'Unable to load Owner administration overview.',
+          OperationType.LIST,
+          'users'
+        )
       );
     } finally {
       setLoading(false);
@@ -140,9 +158,12 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
       await loadOverview();
     } catch (err: unknown) {
       setActionError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to update Team Head account limit.'
+        formatActionError(
+          err,
+          'Unable to update Team Head account limit.',
+          OperationType.WRITE,
+          'system_config/team_head_limit'
+        )
       );
     } finally {
       setSavingLimit(false);
@@ -196,55 +217,69 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
       await loadOverview();
     } catch (err: unknown) {
       setActionError(
-        err instanceof Error ? err.message : 'Unable to update user role.'
+        formatActionError(
+          err,
+          'Unable to update user role.',
+          OperationType.UPDATE,
+          `users/${editRoleTarget.uid}`
+        )
       );
     } finally {
       setBusyUid(null);
     }
   };
 
-  const openTeamRolesModal = (target: UserProfile) => {
+  const openEditProfileModal = (target: UserProfile) => {
     setActionError(null);
     setActionNotice(null);
     setActionWarning(null);
-    setTeamRolesTarget(target);
-    setTeamRolesSelection(normalizeTeamRoles(target.teamRoles));
+    const suggested = deriveSuggestedNamesFromFullName(target.fullName);
+    setEditProfileTarget(target);
+    setEditFirstName(target.firstName?.trim() || suggested.firstName);
+    setEditLastName(target.lastName?.trim() || suggested.lastName);
+    setEditNickname(target.nickname?.trim() || '');
+    setEditProgram(target.program === 'BSSW' ? 'BSSW' : 'BACOMM');
+    setEditSection(target.section || '');
+    setEditSchoolId(target.schoolId || '');
+    setEditTeamPosition(target.teamPosition || '');
   };
 
-  const toggleTeamRoleOption = (role: CasTeamRole) => {
-    setTeamRolesSelection((prev) =>
-      prev.includes(role) ? prev.filter((r) => r !== role) : [...prev, role]
-    );
-  };
-
-  const handleSaveTeamRoles = async (e: React.FormEvent) => {
+  const handleSaveUserProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     const user = auth.currentUser;
-    if (!user || !teamRolesTarget) return;
+    if (!user || !editProfileTarget) return;
 
     setActionError(null);
     setActionNotice(null);
     setActionWarning(null);
-    setBusyUid(teamRolesTarget.uid);
+    setBusyUid(editProfileTarget.uid);
     try {
-      const updated = await updateUserTeamRolesAsOwner(
+      const updated = await updateUserProfileAsOwner(
         user,
-        teamRolesTarget.uid,
-        teamRolesSelection
+        editProfileTarget.uid,
+        {
+          firstName: editFirstName,
+          lastName: editLastName,
+          nickname: editNickname,
+          program: editProgram,
+          section: editSection,
+          schoolId: editSchoolId,
+          teamPosition: editTeamPosition,
+        }
       );
-      const assigned = normalizeTeamRoles(updated.teamRoles);
+      setEditProfileTarget(null);
       setActionNotice(
-        assigned.length > 0
-          ? `Assigned professional roles for ${teamRolesTarget.fullName}: ${assigned.join(', ')}.`
-          : `Cleared professional roles for ${teamRolesTarget.fullName}.`
+        `Updated authorized profile details for ${updated.fullName}.`
       );
-      setTeamRolesTarget(null);
       await loadOverview();
     } catch (err: unknown) {
       setActionError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to update professional team roles.'
+        formatActionError(
+          err,
+          'Unable to update user profile.',
+          OperationType.UPDATE,
+          `users/${editProfileTarget.uid}`
+        )
       );
     } finally {
       setBusyUid(null);
@@ -268,7 +303,12 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
       await loadOverview();
     } catch (err: unknown) {
       setActionError(
-        err instanceof Error ? err.message : 'Unable to delete user account.'
+        formatActionError(
+          err,
+          'Unable to delete user account.',
+          OperationType.DELETE,
+          `users/${deleteTarget.uid}`
+        )
       );
     } finally {
       setBusyUid(null);
@@ -306,7 +346,12 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
       await loadOverview();
     } catch (err: unknown) {
       setActionError(
-        err instanceof Error ? err.message : 'Unable to update account status.'
+        formatActionError(
+          err,
+          'Unable to update account status.',
+          OperationType.UPDATE,
+          `users/${target.uid}`
+        )
       );
     } finally {
       setBusyUid(null);
@@ -324,8 +369,7 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
         (u.nickname || '').toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
         u.schoolId.toLowerCase().includes(q) ||
-        u.section.toLowerCase().includes(q) ||
-        normalizeTeamRoles(u.teamRoles).join(' ').toLowerCase().includes(q)
+        u.section.toLowerCase().includes(q)
       );
     });
   }, [overview, roleFilter, searchTerm]);
@@ -586,7 +630,6 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                     <tr className="border-b border-[#E4E2D8] bg-[#F3F2EC] text-[#424E46]">
                       <th className="px-4 py-3 font-semibold">Account</th>
                       <th className="px-4 py-3 font-semibold">Portal Access</th>
-                      <th className="px-4 py-3 font-semibold">Team Roles</th>
                       <th className="px-4 py-3 font-semibold">Status</th>
                       <th className="px-4 py-3 font-semibold text-right">
                         Owner Governance Actions
@@ -599,7 +642,6 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                         u.role === 'owner' || u.isOwner === true;
                       const isSuspended = u.accountStatus === 'Suspended';
                       const isBusy = busyUid === u.uid;
-                      const assignedTeamRoles = normalizeTeamRoles(u.teamRoles);
 
                       return (
                         <tr key={u.uid} className="hover:bg-[#FAF9F5]">
@@ -634,24 +676,6 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                             )}
                           </td>
                           <td className="px-4 py-3">
-                            {assignedTeamRoles.length > 0 ? (
-                              <div className="flex flex-wrap gap-1">
-                                {assignedTeamRoles.map((role) => (
-                                  <span
-                                    key={role}
-                                    className="inline-flex items-center rounded border border-[#D5D4CB] bg-white px-2 py-0.5 text-[11px] font-medium text-[#141D17]"
-                                  >
-                                    {role}
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="text-[11px] text-[#5B665F]">
-                                Unassigned
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3">
                             <span
                               className={`text-[11px] font-semibold ${
                                 isSuspended
@@ -664,16 +688,6 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="inline-flex flex-wrap items-center justify-end gap-2">
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => openTeamRolesModal(u)}
-                                className="inline-flex items-center gap-1 rounded border border-[#D5D4CB] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141D17] hover:border-[#0F401D] hover:text-[#0F401D] disabled:opacity-50"
-                              >
-                                <Briefcase className="h-3 w-3" />
-                                <span>Assign Team Roles</span>
-                              </button>
-
                               {isTargetOwner ? (
                                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5B665F]">
                                   <Lock className="h-3 w-3" />
@@ -684,10 +698,20 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                                   <button
                                     type="button"
                                     disabled={isBusy}
+                                    onClick={() => openEditProfileModal(u)}
+                                    className="inline-flex items-center gap-1 rounded border border-[#D5D4CB] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141D17] hover:border-[#0F401D] hover:text-[#0F401D] disabled:opacity-50"
+                                  >
+                                    <Edit3 className="h-3 w-3" />
+                                    <span>Edit Profile</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
                                     onClick={() => openEditRoleModal(u)}
                                     className="inline-flex items-center gap-1 rounded border border-[#0F401D] bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F401D] hover:bg-[#F2F7F3] disabled:opacity-50"
                                   >
-                                    <Edit3 className="h-3 w-3" />
+                                    <ShieldCheck className="h-3 w-3" />
                                     <span>Edit Role</span>
                                   </button>
 
@@ -1035,73 +1059,145 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
         </div>
       )}
 
-      {/* Owner-Only Professional Team Role Assignment Modal */}
-      {teamRolesTarget && (
+      {/* Owner-Only Edit Authorized User Profile Modal */}
+      {editProfileTarget && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#141D17]/50 px-4 py-6"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="assign-team-roles-title"
+          aria-labelledby="edit-profile-modal-title"
         >
-          <div className="w-full max-w-md rounded-lg border border-[#E4E2D8] bg-white p-6 shadow-xl">
+          <div className="w-full max-w-lg rounded-lg border border-[#E4E2D8] bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3
-                  id="assign-team-roles-title"
+                  id="edit-profile-modal-title"
                   className="font-editorial text-xl font-semibold text-[#141D17]"
                 >
-                  Assign Professional Team Roles
+                  Edit User Profile
                 </h3>
                 <p className="mt-0.5 text-xs text-[#5B665F]">
-                  {teamRolesTarget.fullName} · {teamRolesTarget.email}
+                  {editProfileTarget.fullName} · {editProfileTarget.email}
                 </p>
               </div>
               <button
                 type="button"
-                disabled={busyUid === teamRolesTarget.uid}
-                onClick={() => setTeamRolesTarget(null)}
-                aria-label="Close team roles dialog"
+                disabled={busyUid === editProfileTarget.uid}
+                onClick={() => setEditProfileTarget(null)}
+                aria-label="Close edit profile dialog"
                 className="rounded-md p-1.5 text-[#5B665F] hover:bg-[#FAF9F5]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveTeamRoles} className="mt-4 space-y-4">
-              <p className="rounded-md border border-[#ECEAE2] bg-[#FAF9F5] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#424E46]">
-                Select one or more creative roles for this member. These labels describe team responsibilities only and never grant Team Head or Owner administrative privileges.
-              </p>
+            <form onSubmit={handleSaveUserProfile} className="mt-4 space-y-3.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-[#141D17]">
+                    First Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={60}
+                    value={editFirstName}
+                    onChange={(e) => setEditFirstName(e.target.value)}
+                    disabled={busyUid === editProfileTarget.uid}
+                    className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2 text-xs text-[#141D17]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#141D17]">
+                    Last Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={60}
+                    value={editLastName}
+                    onChange={(e) => setEditLastName(e.target.value)}
+                    disabled={busyUid === editProfileTarget.uid}
+                    className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2 text-xs text-[#141D17]"
+                  />
+                </div>
+              </div>
 
-              <div className="space-y-2">
-                {CAS_TEAM_ROLES.map((roleName) => {
-                  const checked = teamRolesSelection.includes(roleName);
-                  return (
-                    <label
-                      key={roleName}
-                      className={`flex cursor-pointer items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 transition-colors ${
-                        checked
-                          ? 'border-[#0F401D] bg-[#F2F7F3]'
-                          : 'border-[#E4E2D8] bg-[#FAF9F5] hover:bg-white'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleTeamRoleOption(roleName)}
-                          disabled={busyUid === teamRolesTarget.uid}
-                          className="h-4 w-4 accent-[#0F401D]"
-                        />
-                        <span className="text-xs font-semibold text-[#141D17]">
-                          {roleName}
-                        </span>
-                      </span>
-                      <span className="text-[11px] text-[#5B665F]">
-                        {checked ? 'Assigned' : 'Not assigned'}
-                      </span>
-                    </label>
-                  );
-                })}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-[#141D17]">
+                    Nickname
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={editNickname}
+                    onChange={(e) => setEditNickname(e.target.value)}
+                    disabled={busyUid === editProfileTarget.uid}
+                    className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2 text-xs text-[#141D17]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#141D17]">
+                    School ID
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={editSchoolId}
+                    onChange={(e) => setEditSchoolId(e.target.value)}
+                    disabled={busyUid === editProfileTarget.uid}
+                    className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2 font-mono text-xs text-[#141D17]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-[#141D17]">
+                    Program
+                  </label>
+                  <select
+                    value={editProgram}
+                    onChange={(e) => setEditProgram(e.target.value as CasProgram)}
+                    disabled={busyUid === editProfileTarget.uid}
+                    className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-white px-3 py-2 text-xs text-[#141D17]"
+                  >
+                    <option value="BACOMM">BACOMM</option>
+                    <option value="BSSW">BSSW</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#141D17]">
+                    Section
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={editSection}
+                    onChange={(e) => setEditSection(e.target.value)}
+                    disabled={busyUid === editProfileTarget.uid}
+                    className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2 text-xs text-[#141D17]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#141D17]">
+                  Team Responsibility Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={editTeamPosition}
+                  onChange={(e) => setEditTeamPosition(e.target.value)}
+                  disabled={busyUid === editProfileTarget.uid}
+                  placeholder="e.g. Publication Lead & Caption Review"
+                  className="mt-1 w-full rounded-md border border-[#D5D4CB] bg-[#FAF9F5] px-3 py-2 text-xs text-[#141D17]"
+                />
               </div>
 
               {actionError && (
@@ -1110,41 +1206,27 @@ export const OwnerAdminModule: React.FC<OwnerAdminModuleProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 border-t border-[#ECEAE2] pt-4">
+              <div className="flex justify-end gap-2.5 border-t border-[#ECEAE2] pt-4">
                 <button
                   type="button"
-                  disabled={
-                    busyUid === teamRolesTarget.uid ||
-                    teamRolesSelection.length === 0
-                  }
-                  onClick={() => setTeamRolesSelection([])}
-                  className="text-xs font-medium text-[#5B665F] hover:text-[#141D17] disabled:opacity-40"
+                  disabled={busyUid === editProfileTarget.uid}
+                  onClick={() => setEditProfileTarget(null)}
+                  className="rounded-md border border-[#D5D4CB] bg-white px-4 py-2 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC]"
                 >
-                  Clear All
+                  Cancel
                 </button>
-
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    disabled={busyUid === teamRolesTarget.uid}
-                    onClick={() => setTeamRolesTarget(null)}
-                    className="rounded-md border border-[#D5D4CB] bg-white px-4 py-2 text-xs font-medium text-[#141D17] hover:bg-[#F3F2EC]"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={busyUid === teamRolesTarget.uid}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-[#0F401D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0A2E14] disabled:opacity-60"
-                  >
-                    {busyUid === teamRolesTarget.uid ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Save className="h-3.5 w-3.5" />
-                    )}
-                    <span>Save Team Roles</span>
-                  </button>
-                </div>
+                <button
+                  type="submit"
+                  disabled={busyUid === editProfileTarget.uid}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-[#0F401D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0A2E14] disabled:opacity-60"
+                >
+                  {busyUid === editProfileTarget.uid ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  <span>Save Profile</span>
+                </button>
               </div>
             </form>
           </div>

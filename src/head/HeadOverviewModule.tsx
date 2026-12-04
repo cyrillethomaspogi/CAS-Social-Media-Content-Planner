@@ -8,7 +8,7 @@ import {
   Lightbulb,
   Users,
 } from 'lucide-react';
-import { normalizeTeamRoles, UserProfile } from '../services/firebaseClient';
+import { UserProfile } from '../services/firebaseClient';
 import { todayISODate } from '../services/memberFirestore';
 import {
   ActivityLogDoc,
@@ -53,7 +53,6 @@ export const HeadOverviewModule: React.FC<HeadOverviewModuleProps> = ({
   onQuickAddCalendarActivity,
 }) => {
   const savedNickname = profile.nickname?.trim() || '';
-  const assignedTeamRoles = normalizeTeamRoles(profile.teamRoles);
   const today = todayISODate();
 
   const teamMembers = useMemo(
@@ -213,9 +212,6 @@ export const HeadOverviewModule: React.FC<HeadOverviewModuleProps> = ({
           <div>
             <p className="text-xs font-semibold tracking-wide text-[#6B1422]">
               CAS Social Media Team · Administrative Workspace
-              {assignedTeamRoles.length > 0
-                ? ` · ${assignedTeamRoles.join(', ')}`
-                : ''}
             </p>
             <h1 className="mt-1 font-editorial text-2xl font-semibold text-[#141D17] sm:text-3xl">
               {savedNickname

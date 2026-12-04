@@ -11,7 +11,6 @@
 8. **Workflow & Terminal State Protection**: Content marked `'Approved'` or `'Published'` cannot be modified by Team Members; only `isStaffAdmin()` (Team Head or Owner) can approve, request revisions, archive, record published metrics, or permanently delete archived entries.
 9. **Series Master Gate & Role Scoping**: Only `isStaffAdmin()` (Owner/Team Head) may create, edit, archive, or delete `/content_series/{seriesId}`. Assigned Team Members may manage non-terminal `/series_entries/{entryId}` (`Planned`, `In Progress`, `For Review`) when assigned to the entry or its parent series (`exists`/`get` Master Gate), and cannot set `Approved`, `Published`, or `Cancelled`.
 10. **Cryptographic Ballot & Deadline Enforcement**: `/poll_votes/{voteId}` document IDs must equal `{pollId}__{request.auth.uid}`. Firestore rules enforce `status == 'open'`, `opensAt <= request.time < deadlineAt`, `1 <= selectedOptionIds.size() <= poll.maxSelections`, `selectionMode == 'single' => size == 1`, and duplicate-free option IDs—blocking ballot stuffing, over-limit voting, and post-close vote changes at the database boundary.
-11. **Owner-Only Professional Team Role Assignment**: Only the verified Owner (`isOwnerRole()`) may assign, update, or remove `teamRoles` (`Writer`, `Editor`, `Videographer`, `Photographer`) on `/users/{userId}` via an isolated update rule (`affectedKeys().hasOnly(['teamRoles', 'updatedAt'])`). Team Heads and Team Members cannot alter `teamRoles`, and `teamRoles` changes can never modify `role`, `isOwner`, or `isAdmin`.
 
 ## 2. Adversarial "Dirty Dozen" Payloads (Expected: PERMISSION_DENIED)
 1. **Self-Role Escalation**: Team Member or Team Head updates `/users/{uid}` setting `role: 'owner'` or `role: 'team_head'`.
@@ -30,4 +29,3 @@
 14. **Post-Deadline / Closed Poll Vote**: User attempts to create or update `/poll_votes/{pollId}__{uid}` when `poll.status != 'open'` or `request.time >= poll.deadlineAt`.
 15. **Over-Limit / Duplicate Option Ballot**: User submits `selectedOptionIds.size() > poll.maxSelections` or duplicate option IDs in `/poll_votes/{voteId}`.
 16. **Ballot Stuffing / Spoofed Voter**: User writes `/poll_votes/{pollId}__{otherUid}` or `/poll_votes/custom_id` where `voteId != pollId + '__' + auth.uid`.
-17. **Unauthorized Professional Team Role Modification**: Team Member or Team Head modifies `teamRoles` on `/users/{uid}` (own or another user's profile) or injects invalid roles outside `['Writer', 'Editor', 'Videographer', 'Photographer']`.

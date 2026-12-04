@@ -64,10 +64,6 @@
           "type": "string",
           "enum": ["team_member", "team_head", "owner"]
         },
-        "teamRoles": {
-          "type": "array",
-          "description": "Owner-assigned professional team roles (Writer, Editor, Videographer, Photographer). Does not grant administrative portal access."
-        },
         "hasVisitedDashboard": {
           "type": "boolean",
           "description": "Tracks whether the user has completed their initial personalized dashboard welcome."

@@ -17,7 +17,6 @@ import {
   deriveSuggestedNamesFromFullName,
   fetchTeamHeadRegistrationStatus,
   isOwnerProfile,
-  normalizeTeamRoles,
   setTeamHeadRegistrationOpen,
   UserProfile,
 } from '../services/firebaseClient';
@@ -188,8 +187,6 @@ export const HeadSettingsModule: React.FC<HeadSettingsModuleProps> = ({
     profile.section,
     profile.schoolId,
   ]);
-
-  const assignedTeamRoles = normalizeTeamRoles(profile.teamRoles);
 
   const handleSaveGeneralSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -710,27 +707,6 @@ export const HeadSettingsModule: React.FC<HeadSettingsModuleProps> = ({
                 >
                   {isOwnerProfile(profile) ? 'Owner / Super Admin' : 'Team Head'}
                 </p>
-              </div>
-              <div className="border-t border-[#ECEAE2] pt-2.5 sm:col-span-2">
-                <p className="text-[#5B665F]">
-                  Assigned Professional Team Roles (Owner-Controlled)
-                </p>
-                {assignedTeamRoles.length > 0 ? (
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {assignedTeamRoles.map((role) => (
-                      <span
-                        key={role}
-                        className="inline-flex items-center rounded border border-[#C7DEC9] bg-white px-2 py-0.5 text-[11px] font-medium text-[#0F401D]"
-                      >
-                        {role}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="mt-0.5 text-[11px] text-[#5B665F]">
-                    No professional team roles assigned yet.
-                  </p>
-                )}
               </div>
             </div>
 

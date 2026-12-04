@@ -61,15 +61,6 @@ export type CasProgram = 'BACOMM' | 'BSSW';
 export type CasAccountRole = 'team_member' | 'team_head' | 'owner';
 export type AuthProviderType = 'password' | 'google.com';
 
-export const CAS_TEAM_ROLES = [
-  'Writer',
-  'Editor',
-  'Videographer',
-  'Photographer',
-] as const;
-
-export type CasTeamRole = (typeof CAS_TEAM_ROLES)[number];
-
 export interface UserProfile {
   uid: string;
   firstName?: string;
@@ -82,7 +73,6 @@ export interface UserProfile {
   profilePicture: string;
   schoolId: string;
   role: CasAccountRole;
-  teamRoles?: CasTeamRole[];
   hasVisitedDashboard?: boolean;
   isOwner?: boolean;
   isAdmin?: boolean;
@@ -125,23 +115,6 @@ export function deriveSuggestedNamesFromFullName(fullName?: string): {
     firstName: parts.slice(0, -1).join(' '),
     lastName: parts[parts.length - 1],
   };
-}
-
-export function normalizeTeamRoles(roles?: unknown): CasTeamRole[] {
-  if (!Array.isArray(roles)) return [];
-  const allowed = new Set<CasTeamRole>(CAS_TEAM_ROLES);
-  const seen = new Set<CasTeamRole>();
-  const result: CasTeamRole[] = [];
-  for (const item of roles) {
-    if (typeof item === 'string' && allowed.has(item as CasTeamRole)) {
-      const role = item as CasTeamRole;
-      if (!seen.has(role)) {
-        seen.add(role);
-        result.push(role);
-      }
-    }
-  }
-  return result;
 }
 
 export function isOwnerProfile(profile?: UserProfile | null): boolean {
@@ -722,7 +695,6 @@ async function createTeamMemberProfileDirect(
     profilePicture: profilePictureUrl,
     schoolId: input.schoolId.trim(),
     role: 'team_member',
-    teamRoles: [],
     hasVisitedDashboard: false,
     isOwner: false,
     isAdmin: false,
@@ -878,6 +850,48 @@ async function writeGovernanceActivityLog(
   });
 }
 
+async function verifyOwnerSessionWithServer(user: User): Promise<void> {
+  if (!user.emailVerified) {
+    throw new Error(
+      'Verified Google Sign-In is required for Owner authorization.'
+    );
+  }
+  const idToken = await user.getIdToken();
+  let response: globalThis.Response;
+  try {
+    response = await fetch('/api/auth/verify-owner', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+  } catch {
+    throw new Error(
+      'Unable to reach server-side Owner verification service. Please retry.'
+    );
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (!response.ok) {
+      throw new Error('Server-side Owner verification failed.');
+    }
+    return;
+  }
+
+  const payload = (await response.json().catch(() => null)) as {
+    verifiedOwner?: boolean;
+    error?: string;
+  } | null;
+
+  if (!response.ok || !payload?.verifiedOwner) {
+    throw new Error(
+      payload?.error ||
+        'Server-side Owner authorization check rejected this session.'
+    );
+  }
+}
+
 export async function authorizeTeamHeadUser(
   user: User
 ): Promise<TeamHeadAuthorizeResponse> {
@@ -925,12 +939,14 @@ export async function authorizeTeamHeadUser(
     ) {
       try {
         await updateDoc(doc(db, 'users', user.uid), {
+          uid: user.uid,
           authProvider: 'google.com',
           promotionNoticePending: false,
           updatedAt: serverTimestamp(),
         });
         const syncedProfile: UserProfile = {
           ...existingProfile,
+          uid: user.uid,
           authProvider: 'google.com',
           promotionNoticePending: false,
         };
@@ -1095,7 +1111,6 @@ export async function registerTeamHeadAccount(
     profilePicture,
     schoolId: trimmedSchoolId,
     role: 'team_head',
-    teamRoles: [],
     hasVisitedDashboard: false,
     isOwner: false,
     isAdmin: true,
@@ -1492,6 +1507,7 @@ export async function updateTeamHeadLimit(
   }
 
   try {
+    await verifyOwnerSessionWithServer(user);
     const [ownerProfile, headsSnap] = await Promise.all([
       getUserProfile(user.uid),
       getDocs(query(collection(db, 'users'), where('role', '==', 'team_head'))),
@@ -1562,6 +1578,7 @@ export async function updateUserRoleAsOwner(
   role: 'team_head' | 'team_member'
 ): Promise<UserProfile> {
   try {
+    await verifyOwnerSessionWithServer(user);
     const [ownerProfile, headsSnap] = await Promise.all([
       getUserProfile(user.uid),
       getDocs(query(collection(db, 'users'), where('role', '==', 'team_head'))),
@@ -1649,6 +1666,7 @@ export async function updateUserRoleAsOwner(
         role === 'team_head' ? { teamHead: true } : {};
 
       const rolePatch: Record<string, unknown> = {
+        uid: targetUid,
         role,
         isOwner: false,
         isAdmin: role === 'team_head',
@@ -1656,9 +1674,6 @@ export async function updateUserRoleAsOwner(
         promotionNoticePending: promotedNow ? true : false,
         updatedAt: serverTimestamp(),
       };
-      if (targetData.uid !== targetUid) {
-        rolePatch.uid = targetUid;
-      }
       if (promotedNow) {
         rolePatch.promotedAt = serverTimestamp();
       }
@@ -1733,6 +1748,7 @@ export async function deleteUserAccountAsOwner(
   }
 
   try {
+    await verifyOwnerSessionWithServer(user);
     const [ownerProfile, headsSnap] = await Promise.all([
       getUserProfile(user.uid),
       getDocs(query(collection(db, 'users'), where('role', '==', 'team_head'))),
@@ -1871,6 +1887,9 @@ export async function updateUserStatusAdmin(
         'Only the Owner or an active Team Head may update user account status.'
       );
     }
+    if (actorIsOwner) {
+      await verifyOwnerSessionWithServer(user);
+    }
 
     const activeHeadUids = new Set<string>();
     if (actorIsOwner) {
@@ -1954,15 +1973,21 @@ export async function updateUserStatusAdmin(
         });
       }
 
+      const safeRole =
+        targetData.role === 'team_head' || targetData.role === 'team_member'
+          ? targetData.role
+          : 'team_member';
+
       const statusPatch: Record<string, unknown> = {
+        uid: targetUid,
         accountStatus,
         updatedAt: serverTimestamp(),
       };
       if (actorIsOwner) {
         statusPatch.isOwner = false;
-        statusPatch.isAdmin = targetData.role === 'team_head';
-        if (targetData.uid !== targetUid) {
-          statusPatch.uid = targetUid;
+        statusPatch.isAdmin = safeRole === 'team_head';
+        if (targetData.role !== safeRole) {
+          statusPatch.role = safeRole;
         }
       }
 
@@ -2118,52 +2143,123 @@ export async function markDashboardGreetingVisited(
   }
 }
 
-export async function updateUserTeamRolesAsOwner(
+export async function updateUserProfileAsOwner(
   user: User,
   targetUid: string,
-  teamRoles: CasTeamRole[]
+  input: {
+    firstName: string;
+    lastName: string;
+    nickname: string;
+    program: CasProgram;
+    section: string;
+    schoolId: string;
+    teamPosition?: string;
+  }
 ): Promise<UserProfile> {
-  const normalizedRoles = normalizeTeamRoles(teamRoles);
+  if (targetUid === user.uid) {
+    throw new Error('Edit your own Owner profile from Account Settings.');
+  }
+
+  const firstName = input.firstName.trim().slice(0, 60);
+  const lastName = input.lastName.trim().slice(0, 60);
+  const nickname = input.nickname.trim().slice(0, 40);
+  const fullName = composeFullName(firstName, lastName);
+  const section = input.section.trim().slice(0, 40);
+  const schoolId = input.schoolId.trim().slice(0, 40);
+  const teamPosition = (input.teamPosition || '').trim().slice(0, 80);
+
+  if (firstName.length < 1 || firstName.length > 60) {
+    throw new Error('First Name must be between 1 and 60 characters.');
+  }
+  if (lastName.length < 1 || lastName.length > 60) {
+    throw new Error('Last Name must be between 1 and 60 characters.');
+  }
+  if (nickname.length < 1 || nickname.length > 40) {
+    throw new Error('Nickname must be between 1 and 40 characters.');
+  }
+  if (fullName.length < 2 || fullName.length > 120) {
+    throw new Error('First Name and Last Name combined must be at least 2 characters.');
+  }
+  if (input.program !== 'BACOMM' && input.program !== 'BSSW') {
+    throw new Error('Program must be either BACOMM or BSSW.');
+  }
+  if (section.length < 1 || section.length > 40) {
+    throw new Error('Section must be between 1 and 40 characters.');
+  }
+  if (!SCHOOL_ID_REGEX.test(schoolId) || schoolId.length < 2 || schoolId.length > 40) {
+    throw new Error('School ID must be 2 to 40 letters, numbers, or hyphens.');
+  }
 
   try {
-    const ownerProfile = await getUserProfile(user.uid);
-    if (!isOwnerProfile(ownerProfile)) {
+    await verifyOwnerSessionWithServer(user);
+    const [ownerProfile, ownerConfigSnap] = await Promise.all([
+      getUserProfile(user.uid),
+      getDoc(doc(db, 'system_config', 'owner')),
+    ]);
+
+    if (
+      !user.emailVerified ||
+      !isOwnerProfile(ownerProfile) ||
+      !ownerConfigSnap.exists() ||
+      ownerConfigSnap.data()?.ownerUid !== user.uid
+    ) {
       throw new Error(
-        'Only the verified CAS Content Hub Owner may assign or modify professional team roles.'
+        'Only the verified CAS Content Hub Owner may update authorized user profile details.'
       );
     }
 
     const targetRef = doc(db, 'users', targetUid);
-    let updatedProfile: UserProfile | null = null;
-
-    await runTransaction(db, async (tx) => {
-      const targetSnap = await tx.get(targetRef);
-      if (!targetSnap.exists()) {
-        throw new Error('Target user profile not found.');
-      }
-
-      const targetData = targetSnap.data() as UserProfile;
-      const rolePatch: Record<string, unknown> = {
-        teamRoles: normalizedRoles,
-        updatedAt: serverTimestamp(),
-      };
-      if (targetData.uid !== targetUid) {
-        rolePatch.uid = targetUid;
-      }
-
-      tx.update(targetRef, rolePatch);
-
-      updatedProfile = {
-        ...targetData,
-        uid: targetUid,
-        teamRoles: normalizedRoles,
-        updatedAt: new Date().toISOString(),
-      };
-    });
-
-    if (!updatedProfile) {
-      throw new Error('Unable to update professional team roles.');
+    const targetSnap = await getDoc(targetRef);
+    if (!targetSnap.exists()) {
+      throw new Error('Target user profile not found.');
     }
+
+    const targetData = targetSnap.data() as UserProfile;
+    if (
+      targetData.role === 'owner' ||
+      targetData.isOwner === true ||
+      ownerConfigSnap.data()?.ownerUid === targetUid
+    ) {
+      throw new Error('The Owner account profile must be updated from Account Settings.');
+    }
+
+    const safeRole: 'team_head' | 'team_member' =
+      targetData.role === 'team_head' ? 'team_head' : 'team_member';
+
+    const profilePatch: Record<string, unknown> = {
+      uid: targetUid,
+      role: safeRole,
+      isOwner: false,
+      isAdmin: safeRole === 'team_head',
+      firstName,
+      lastName,
+      nickname,
+      fullName,
+      program: input.program,
+      section,
+      schoolId,
+      teamPosition,
+      updatedAt: serverTimestamp(),
+    };
+
+    await updateDoc(targetRef, profilePatch);
+
+    const updatedProfile: UserProfile = {
+      ...targetData,
+      uid: targetUid,
+      role: safeRole,
+      isOwner: false,
+      isAdmin: safeRole === 'team_head',
+      firstName,
+      lastName,
+      nickname,
+      fullName,
+      program: input.program,
+      section,
+      schoolId,
+      teamPosition,
+      updatedAt: new Date().toISOString(),
+    };
 
     await writeGovernanceActivityLog(
       {
@@ -2172,14 +2268,11 @@ export async function updateUserTeamRolesAsOwner(
         role: 'owner',
       },
       {
-        action: 'Updated professional team roles',
+        action: 'Updated user profile details',
         targetType: 'member',
         targetId: targetUid,
-        targetTitle: (updatedProfile as UserProfile).fullName || targetUid,
-        details:
-          normalizedRoles.length > 0
-            ? `Assigned roles: ${normalizedRoles.join(', ')}`
-            : 'Cleared assigned professional team roles',
+        targetTitle: fullName,
+        details: `${input.program} · Section ${section} (${schoolId})`,
       }
     ).catch(() => undefined);
 
